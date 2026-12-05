@@ -3,10 +3,7 @@
 find_package(GTest REQUIRED)
 include(GoogleTest)
 
-set(ALL_TESTS serial_gate shared_serial_gate serialized_access task_queue)
-if(BEMAN_GATES_ENABLE_PROFILING)
-    list(APPEND ALL_TESTS profiling)
-endif()
+set(ALL_TESTS serial_gate shared_serial_gate serialized_access task_queue profiling)
 message("Tests to be built: ${ALL_TESTS}")
 
 foreach(test ${ALL_TESTS})
