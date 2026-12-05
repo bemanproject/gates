@@ -10,6 +10,7 @@ import beman.gates;
 import beman.execution;
 #else
     #include <beman/gates/busy_error.hpp>
+    #include <beman/gates/detail/profiling.hpp>
     #include <beman/gates/detail/task_base.hpp>
     #include <beman/gates/detail/task_queue.hpp>
     #include <beman/gates/detail/generic_sender.hpp>
@@ -31,6 +32,7 @@ struct complete_state {
 
     /// Start the operation of completing executing in the task queue.
     void start() & noexcept {
+        BEMAN_GATES_PROFILE_SCOPE_NAMED("op_complete::start");
         QueueTraits::on_scope_complete(queue_);
         ::beman::execution::set_value(std::move(receiver_));
     }
@@ -70,6 +72,7 @@ struct start_state : task_base {
 
     /// Start the operation of start executing in the task queue.
     void start() & noexcept {
+        BEMAN_GATES_PROFILE_SCOPE_NAMED("op_start::start");
         if constexpr (QueueTraits::speculative) {
             if (!QueueTraits::enqueue(queue_, this)) {
                 ::beman::execution::set_error(std::move(receiver_), beman::gates::busy_error{});
@@ -88,6 +91,7 @@ struct start_state : task_base {
     /// Called when the queue reaches the point where execution of our work can start.
     /// Completes the start sender by passing the complete sender to be executed when the actual work is complete.
     static void do_start(task_base* self) noexcept {
+        BEMAN_GATES_PROFILE_SCOPE_NAMED("op_start::accept");
         auto* s = static_cast<start_state<QueueTraits, Receiver>*>(self);
         ::beman::execution::set_value(std::move(s->receiver_), complete_sender_t<QueueTraits>(s->queue_));
     }
