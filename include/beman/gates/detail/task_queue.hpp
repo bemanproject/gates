@@ -42,7 +42,6 @@ struct task_queue {
     ///
     /// - Requires: `t` must not be in the queue already.
     /// - Requires: `on_task_complete()` must be called after the task completes.
-    /// - Requires: `t` must not be destroyed before `on_task_complete()` is called for it.
     void enqueue(task_base* t) {
         t->next_ = head_.load(std::memory_order_relaxed);
         while (!head_.compare_exchange_weak(t->next_, t, std::memory_order_release, std::memory_order_relaxed)) {
