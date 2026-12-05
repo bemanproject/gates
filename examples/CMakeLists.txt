@@ -6,6 +6,7 @@ set(ALL_EXAMPLES
     serial_gate.serializer_protocol
     serial_gate.save_doc
     serial_gate.try_save_doc
+    serial_gate.inline_scheduling
 )
 message("Examples to be built: ${ALL_EXAMPLES}")
 
