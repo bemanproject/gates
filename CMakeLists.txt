@@ -26,6 +26,7 @@ option(
 )
 
 option(BEMAN_GATES_USE_MODULES "Provide beman.gates as a C++ module" OFF)
+option(BEMAN_GATES_ENABLE_TRACY "Enable Tracy profiling support" OFF)
 
 if(BEMAN_GATES_USE_MODULES)
     set(CMAKE_CXX_SCAN_FOR_MODULES ON)
@@ -45,6 +46,22 @@ FetchContent_Declare(
         COMPONENTS execution_headers
 )
 FetchContent_MakeAvailable(execution)
+
+if(BEMAN_GATES_ENABLE_TRACY AND NOT TARGET Tracy::TracyClient)
+    FetchContent_Declare(
+        tracy
+        GIT_REPOSITORY https://github.com/wolfpld/tracy.git
+        GIT_TAG 05cceee0df3b8d7c6fa87e9638af311dbabc63cb # v0.13.1
+        FIND_PACKAGE_ARGS NAMES Tracy CONFIG
+    )
+    FetchContent_MakeAvailable(tracy)
+endif()
+
+set(BEMAN_GATES_ENABLE_PROFILING ${BEMAN_GATES_ENABLE_TRACY})
+message(
+    STATUS
+    "beman.gates profiling: ${BEMAN_GATES_ENABLE_PROFILING} (Tracy: ${BEMAN_GATES_ENABLE_TRACY})"
+)
 
 configure_file(
     "${PROJECT_SOURCE_DIR}/include/beman/gates/config_generated.hpp.in"
@@ -92,14 +109,26 @@ endif()
 
 if(BEMAN_GATES_USE_MODULES)
     target_link_libraries(beman.gates PUBLIC beman::execution_headers)
+    if(BEMAN_GATES_ENABLE_TRACY)
+        target_link_libraries(beman.gates PUBLIC Tracy::TracyClient)
+    endif()
 else()
     target_link_libraries(beman.gates INTERFACE beman::execution_headers)
+    if(BEMAN_GATES_ENABLE_TRACY)
+        target_link_libraries(beman.gates INTERFACE Tracy::TracyClient)
+    endif()
 endif()
 
 add_subdirectory(include/beman/gates)
 
+set(beman_gates_dependencies
+    [===[beman.execution 0.3.0 EXACT COMPONENTS execution_headers]===]
+)
+if(BEMAN_GATES_ENABLE_TRACY)
+    list(APPEND beman_gates_dependencies [===[Tracy CONFIG]===])
+endif()
 beman_install_library(beman.gates TARGETS beman.gates
-    DEPENDENCIES [===[beman.execution 0.3.0 EXACT COMPONENTS execution_headers]===]
+    DEPENDENCIES ${beman_gates_dependencies}
 )
 configure_build_telemetry()
 

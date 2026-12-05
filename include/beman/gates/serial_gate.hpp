@@ -9,6 +9,7 @@
 import beman.gates;
 import beman.execution;
 #else
+    #include <beman/gates/detail/profiling.hpp>
     #include <beman/gates/detail/task_queue.hpp>
     #include <beman/gates/detail/scope_over_queue.hpp>
 
@@ -24,8 +25,14 @@ struct queue_access_trait {
     using queue_type                  = task_queue;
     static constexpr bool speculative = false;
 
-    static void enqueue(queue_type* queue, task_base* task) { queue->enqueue(task); }
-    static void on_scope_complete(queue_type* queue) { queue->on_task_complete(); }
+    static void enqueue(queue_type* queue, task_base* task) {
+        BEMAN_GATES_PROFILE_SCOPE_NAMED("serial_gate::enqueue");
+        queue->enqueue(task);
+    }
+    static void on_scope_complete(queue_type* queue) {
+        BEMAN_GATES_PROFILE_SCOPE_NAMED("serial_gate::queue scope complete");
+        queue->on_task_complete();
+    }
 };
 
 /// Trait that wraps a `task_queue` and uses it in a speculative manner.
@@ -33,8 +40,14 @@ struct speculative_queue_access_trait {
     using queue_type                  = task_queue;
     static constexpr bool speculative = true;
 
-    static bool enqueue(queue_type* queue, task_base* task) { return queue->try_enqueue(task); }
-    static void on_scope_complete(queue_type* queue) { queue->on_task_complete(); }
+    static bool enqueue(queue_type* queue, task_base* task) {
+        BEMAN_GATES_PROFILE_SCOPE_NAMED("serial_gate::try_enqueue");
+        return queue->try_enqueue(task);
+    }
+    static void on_scope_complete(queue_type* queue) {
+        BEMAN_GATES_PROFILE_SCOPE_NAMED("serial_gate::try_enqueue scope complete");
+        queue->on_task_complete();
+    }
 };
 
 } // namespace detail

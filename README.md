@@ -53,6 +53,28 @@ You can disable building tests by setting CMake option `BEMAN_GATES_BUILD_TESTS`
 | AppleClang | latest  | C++26, C++23  | libc++            |
 | MSVC       | latest  | C++23         | MSVC STL          |
 
+### Tracy profiling
+
+Set the CMake option `BEMAN_GATES_ENABLE_TRACY=ON` to enable Tracy support.
+It is disabled by default; disabled builds do not fetch, include, or link Tracy.
+
+Callers can include `<beman/gates/config.hpp>` and use
+`BEMAN_GATES_ENABLE_PROFILING()` to conditionally compile profiling-specific state
+or supporting code without depending on the selected backend. This macro is
+derived from `BEMAN_GATES_ENABLE_TRACY`; it is not a separate CMake option.
+It is `0` when profiling is disabled, including when no generated configuration
+header is available. Module consumers must include the configuration header
+explicitly because importing a module does not expose macros.
+
+When enabled, gates reuses an existing `Tracy::TracyClient` target or searches for
+an installed `Tracy` CMake package. Otherwise, it fetches Tracy v0.13.1 at a pinned
+commit. Linking to `beman::gates` propagates Tracy's include directories, compile
+definitions (including `TRACY_ENABLE`), and client library to your application.
+Use the matching Tracy profiler version to capture traces.
+
+Installing a Tracy-enabled build records `Tracy` as a package dependency. Consumers
+of that installation must also have the Tracy client package available.
+
 ## Development
 
 See the [Contributing Guidelines](CONTRIBUTING.md).

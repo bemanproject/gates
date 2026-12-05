@@ -52,6 +52,15 @@
       }
     },
     {
+      "name": "gcc-release-tracy",
+      "displayName": "GCC Release Build with Tracy",
+      "inherits": "gcc-release",
+      "cacheVariables": {
+        "BEMAN_GATES_ENABLE_TRACY": true,
+        "FETCHCONTENT_TRY_FIND_PACKAGE_MODE": "NEVER"
+      }
+    },
+    {
       "name": "llvm-debug",
       "displayName": "Clang Debug Build",
       "inherits": [
@@ -173,6 +182,11 @@
       ]
     },
     {
+      "name": "gcc-release-tracy",
+      "configurePreset": "gcc-release-tracy",
+      "inherits": "gcc-release"
+    },
+    {
       "name": "llvm-debug",
       "configurePreset": "llvm-debug",
       "inherits": [
@@ -238,6 +252,11 @@
       "configurePreset": "gcc-release"
     },
     {
+      "name": "gcc-release-tracy",
+      "inherits": "gcc-release",
+      "configurePreset": "gcc-release-tracy"
+    },
+    {
       "name": "llvm-debug",
       "inherits": "_test_base",
       "configurePreset": "llvm-debug"
@@ -300,6 +319,23 @@
         {
           "type": "test",
           "name": "gcc-release"
+        }
+      ]
+    },
+    {
+      "name": "gcc-release-tracy",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "gcc-release-tracy"
+        },
+        {
+          "type": "build",
+          "name": "gcc-release-tracy"
+        },
+        {
+          "type": "test",
+          "name": "gcc-release-tracy"
         }
       ]
     },

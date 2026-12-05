@@ -1,6 +1,8 @@
 module;
 
+#include <beman/gates/config.hpp>
 #include <beman/execution/execution.hpp>
+#include <beman/gates/detail/profiling.hpp>
 
 export module beman.gates;
 
