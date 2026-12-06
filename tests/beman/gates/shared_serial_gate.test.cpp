@@ -223,3 +223,23 @@ TEST(SharedSerialGateTest, TryAccessReportsBusyForIncompatibleAccess) {
     ex::sync_wait(ex::within(sut.try_acquire(), ex::just() | ex::then([&] { exclusive_succeeded = true; })));
     EXPECT_TRUE(exclusive_succeeded);
 }
+
+TEST(SharedSerialGateTest, ReleasingWriterDispatchesEveryReaderInTheBatch) {
+    // Arrange
+    shared_serial_gate sut;
+    ex::counting_scope scope;
+    ex::run_loop       holder_loop;
+    int                readers_started = 0;
+    ex::spawn(ex::within(sut.acquire(), ex::schedule(holder_loop.get_scheduler())), scope.get_token());
+    auto reader = ex::within(sut.acquire_shared(), ex::just() | ex::then([&]() noexcept { ++readers_started; }));
+    ex::spawn(reader, scope.get_token());
+    ex::spawn(reader, scope.get_token());
+
+    // Act
+    holder_loop.finish();
+    holder_loop.run();
+
+    // Assert
+    ASSERT_EQ(readers_started, 2);
+    ex::sync_wait(scope.join());
+}

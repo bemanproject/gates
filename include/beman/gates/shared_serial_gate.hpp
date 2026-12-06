@@ -19,6 +19,16 @@ namespace beman::gates {
 
 namespace detail {
 
+/// Releases a completed task's slot and starts every task admitted by the release.
+inline void release_and_dispatch(rw_task_queue* queue, rw_task_queue::access access) noexcept {
+    auto* ready = queue->release(access);
+    while (auto* task = ready) {
+        ready       = task->next_;
+        task->next_ = nullptr;
+        task->execute_(task);
+    }
+}
+
 /// Trait that wraps a `rw_task_queue` and uses it as `Access` in a non-speculative manner.
 template <rw_task_queue::access Access>
 struct rw_queue_access_trait {
@@ -26,7 +36,7 @@ struct rw_queue_access_trait {
     static constexpr bool speculative = false;
 
     static void enqueue(queue_type* queue, task_base* task) { queue->enqueue(task, Access); }
-    static void on_scope_complete(queue_type* queue) { queue->on_task_complete(Access); }
+    static void on_scope_complete(queue_type* queue) { release_and_dispatch(queue, Access); }
 };
 
 /// Trait that wraps a `rw_task_queue` and uses it as `Access`  in a speculative manner.
@@ -36,7 +46,7 @@ struct rw_speculative_queue_access_trait {
     static constexpr bool speculative = true;
 
     static bool enqueue(queue_type* queue, task_base* task) { return queue->try_enqueue(task, Access); }
-    static void on_scope_complete(queue_type* queue) { queue->on_task_complete(Access); }
+    static void on_scope_complete(queue_type* queue) { release_and_dispatch(queue, Access); }
 };
 
 } // namespace detail

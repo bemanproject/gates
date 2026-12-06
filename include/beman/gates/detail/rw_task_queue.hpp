@@ -27,8 +27,8 @@ namespace beman::gates::detail {
 /// Shared tasks can execute concurrently. Exclusive tasks execute one at a time and exclude shared tasks. The queue
 /// gives preference to exclusive tasks: once an exclusive task is waiting, newly enqueued shared tasks wait as well.
 ///
-/// - Requires: all tasks accepted by `enqueue()` or `try_enqueue()` need to be completed before the queue is
-///   destroyed.
+/// - Requires: all tasks accepted by `enqueue()` or `try_enqueue()` need to be completed (and `release()` called)
+///   before the queue is destroyed.
 /// - Note: the order of execution of tasks is not guaranteed.
 struct rw_task_queue {
     /// The access mode requested by a task.
@@ -49,38 +49,39 @@ struct rw_task_queue {
 
     /// Adds `t` to the execution queue with the requested access mode.
     ///
-    /// If `t` requests shared access and no exclusive task is active or waiting, it starts immediately and may execute
-    /// concurrently with other shared tasks. Otherwise, `t` will be started after the currently active tasks complete
-    /// and after any waiting exclusive tasks have been admitted.
+    /// A shared task starts immediately if no exclusive task has a reservation or is waiting. An exclusive task
+    /// starts immediately when the queue is idle and has no pending tasks. Otherwise, this queues `t` for a later
+    /// `release()`.
     ///
-    /// If `t` requests exclusive access, it starts immediately only when the queue is idle and has no pending tasks.
-    /// Otherwise, it will be started after all active tasks complete and before pending shared tasks.
-    ///
-    /// - Requires: `t` must not be in the queue already.
-    /// - Requires: `on_task_complete()` must be called after the task completes.
-    /// - Requires: `t` must not be destroyed before `on_task_complete()` is called for it.
+    /// - Requires: `t` is not in the queue already.
+    /// - Requires: `t` remains alive until its execution callback is invoked.
+    /// - Requires: `release()` is called exactly once with the requested access mode after the task completes.
+    /// - Note: The queue uses `t->next_` to link pending tasks. The caller must leave that link alone while the task
+    ///   is pending.
     void enqueue(task_base* t, access requested_access) noexcept {
-        task_base* ready = nullptr;
+        bool accepted = false;
         data_.apply([&](queue_data& data) noexcept {
             if (can_start(requested_access, data)) {
                 activate(requested_access, data);
-                ready = t;
+                accepted = true;
             } else {
                 add_pending(t, requested_access, data);
             }
         });
-        start_tasks(ready);
+        if (accepted) {
+            t->execute_(t);
+        }
     }
 
     /// Attempts to reserve the queue for `t` and start it immediately.
     ///
-    /// A shared task succeeds when no exclusive task is active or waiting, including when other shared tasks are
-    /// active. An exclusive task succeeds only when the queue is idle. Otherwise, this returns `false` without
-    /// starting `t`.
+    /// A shared task succeeds when no exclusive task has a reservation or is waiting. An exclusive task succeeds
+    /// only when the queue is idle. Otherwise, this returns `false` without starting `t`.
     ///
-    /// - Requires: `t` must not be in the queue already.
-    /// - Requires: if this returns `true`, `on_task_complete()` must be called after the task completes.
-    /// - Requires: if this returns `true`, `t` must not be destroyed before `on_task_complete()` is called for it.
+    /// - Requires: `t` is not in the queue already.
+    /// - Requires: if `t` is started, `t` remains alive until its execution callback is invoked.
+    /// - Requires: if `t` is started, `release()` is called exactly once with the requested access mode after the
+    ///   task completes.
     [[nodiscard]] bool try_enqueue(task_base* t, access requested_access) noexcept {
         bool accepted = false;
         data_.apply([&](queue_data& data) noexcept {
@@ -91,20 +92,18 @@ struct rw_task_queue {
         });
 
         if (accepted) {
-            start_tasks(t);
+            t->execute_(t);
         }
         return accepted;
     }
 
-    /// Notifies the queue that a task accepted by `enqueue()` or `try_enqueue()` has completed.
+    /// Releases the completed task's slot. Returns a detached list of newly reserved tasks, or `nullptr` if none.
     ///
-    /// If the completed task was shared and other shared tasks remain active, no task is started. Once the queue
-    /// becomes idle, one pending exclusive task is started before any pending shared tasks. If no exclusive task is
-    /// waiting, all pending shared tasks are started together.
+    /// If no other reservations remain, reserves one waiting exclusive task if available, or all waiting shared
+    /// tasks. The caller must start every returned task.
     ///
-    /// - Requires: `enqueue()` must have been called before the task started executing, or `try_enqueue()` must have
-    ///   returned `true` for the task.
-    void on_task_complete(access completed_access) noexcept {
+    /// - Requires: a task with a reservation for `completed_access` has completed.
+    [[nodiscard]] task_base* release(access completed_access) noexcept {
         task_base* ready = nullptr;
         data_.apply([&](queue_data& data) noexcept {
             if (completed_access == access::shared) {
@@ -126,7 +125,7 @@ struct rw_task_queue {
                 }
             }
         });
-        start_tasks(ready);
+        return ready;
     }
 
   private:
@@ -190,15 +189,6 @@ struct rw_task_queue {
         head              = result->next_;
         result->next_     = nullptr;
         return result;
-    }
-
-    /// Starts all tasks in the supplied list. The list is detached from the queue before this is called.
-    static void start_tasks(task_base* task) noexcept {
-        while (task != nullptr) {
-            task_base* next = task->next_;
-            task->execute_(task);
-            task = next;
-        }
     }
 };
 
