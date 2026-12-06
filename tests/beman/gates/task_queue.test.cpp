@@ -18,6 +18,13 @@ using namespace beman::gates::detail;
 
 namespace {
 
+/// Extract and execute the next task from `queue`, if any.
+void run_next_task(task_queue& queue) noexcept {
+    if (auto* next = queue.release()) {
+        next->execute_(next);
+    }
+}
+
 struct test_task : task_base {
     using callback = std::function<void(test_task*)>;
 
@@ -47,7 +54,7 @@ TEST(TaskQueueTest, TaskStartsImmediatelyWhenQueueIsEmpty) {
     // Assert
     EXPECT_TRUE(executed);
 
-    sut.on_task_complete();
+    run_next_task(sut);
     EXPECT_TRUE(executed);
 }
 
@@ -68,10 +75,10 @@ TEST(TaskQueueTest, TaskWaitsUntilRunningTaskCompletes) {
     EXPECT_TRUE(first_executed);
     EXPECT_FALSE(second_executed);
 
-    sut.on_task_complete();
+    run_next_task(sut);
     EXPECT_TRUE(second_executed);
 
-    sut.on_task_complete();
+    run_next_task(sut);
 }
 
 TEST(TaskQueueTest, TryEnqueueStartsImmediatelyAndReleasesReservation) {
@@ -89,13 +96,13 @@ TEST(TaskQueueTest, TryEnqueueStartsImmediatelyAndReleasesReservation) {
     EXPECT_TRUE(first_started);
     EXPECT_EQ(execution_count, 1U);
 
-    sut.on_task_complete();
+    run_next_task(sut);
 
     const bool second_started = sut.try_enqueue(&second);
     EXPECT_TRUE(second_started);
     EXPECT_EQ(execution_count, 2U);
 
-    sut.on_task_complete();
+    run_next_task(sut);
 }
 
 TEST(TaskQueueTest, TryEnqueueFailsWhenTaskIsExecuting) {
@@ -117,7 +124,7 @@ TEST(TaskQueueTest, TryEnqueueFailsWhenTaskIsExecuting) {
     const bool started = sut.try_enqueue(&speculative);
     release_first.release();
     first_thread.join();
-    sut.on_task_complete();
+    run_next_task(sut);
 
     // Assert
     EXPECT_FALSE(started);
@@ -146,9 +153,9 @@ TEST(TaskQueueTest, TryEnqueueFailsWhenTaskIsQueued) {
     const bool started = sut.try_enqueue(&speculative);
     release_first.release();
     first_thread.join();
-    sut.on_task_complete();
+    run_next_task(sut);
     const bool second_was_executed = second_executed.load(std::memory_order_relaxed);
-    sut.on_task_complete();
+    run_next_task(sut);
 
     // Assert
     EXPECT_FALSE(started);
@@ -181,9 +188,9 @@ TEST(TaskQueueTest, TryEnqueueQueuesNormalTasksWithoutOverlap) {
     const bool normal_executed_while_speculative_active = normal_executed.load(std::memory_order_acquire);
     release_speculative.release();
     speculative_thread.join();
-    sut.on_task_complete();
+    run_next_task(sut);
     const bool normal_executed_after_speculative_completion = normal_executed.load(std::memory_order_acquire);
-    sut.on_task_complete();
+    run_next_task(sut);
 
     // Assert
     EXPECT_TRUE(speculative_started_result);
@@ -231,7 +238,7 @@ TEST(TaskQueueTest, ConcurrentTryEnqueueHasSingleWinner) {
     EXPECT_EQ(std::count(results.begin(), results.end(), true), 1U);
     EXPECT_EQ(started_count.load(std::memory_order_relaxed), 1U);
 
-    sut.on_task_complete();
+    run_next_task(sut);
 }
 
 TEST(TaskQueueTest, ConcurrentTryAndNormalEnqueueExecuteEveryTaskOnce) {
@@ -303,7 +310,7 @@ TEST(TaskQueueTest, ConcurrentTryAndNormalEnqueueExecuteEveryTaskOnce) {
             start_producers.acquire();
             sut.enqueue(&normal_tasks[i]);
             normal_completed[i]->acquire();
-            sut.on_task_complete();
+            run_next_task(sut);
         });
     }
     for (std::size_t i = 0; i != try_count; ++i) {
@@ -312,7 +319,7 @@ TEST(TaskQueueTest, ConcurrentTryAndNormalEnqueueExecuteEveryTaskOnce) {
             start_producers.acquire();
             try_results[i] = sut.try_enqueue(&try_tasks[i]);
             if (try_results[i]) {
-                sut.on_task_complete();
+                run_next_task(sut);
             }
         });
     }
@@ -357,10 +364,10 @@ TEST(TaskQueueTest, ReentrantEnqueueWaitsUntilRunningTaskCompletes) {
     // Assert
     EXPECT_FALSE(second_executed);
 
-    sut.on_task_complete();
+    run_next_task(sut);
     EXPECT_TRUE(second_executed);
 
-    sut.on_task_complete();
+    run_next_task(sut);
 }
 
 TEST(TaskQueueTest, ReentrantCompletionStartsNextTask) {
@@ -373,7 +380,7 @@ TEST(TaskQueueTest, ReentrantCompletionStartsNextTask) {
         sut.enqueue(&second);
         EXPECT_FALSE(second_executed);
 
-        sut.on_task_complete();
+        run_next_task(sut);
         EXPECT_TRUE(second_executed);
     }};
 
@@ -383,7 +390,7 @@ TEST(TaskQueueTest, ReentrantCompletionStartsNextTask) {
     // Assert
     EXPECT_TRUE(second_executed);
 
-    sut.on_task_complete();
+    run_next_task(sut);
 }
 
 TEST(TaskQueueTest, ManyConcurrentProducersExecuteEveryTaskOnce) {
@@ -434,7 +441,7 @@ TEST(TaskQueueTest, ManyConcurrentProducersExecuteEveryTaskOnce) {
     EXPECT_EQ(executed_count.load(std::memory_order_relaxed), 0U);
 
     for (std::size_t i = 0; i != waiting_task_count; ++i) {
-        sut.on_task_complete();
+        run_next_task(sut);
     }
 
     // Assert
@@ -443,7 +450,7 @@ TEST(TaskQueueTest, ManyConcurrentProducersExecuteEveryTaskOnce) {
         EXPECT_TRUE(executed);
     }
 
-    sut.on_task_complete();
+    run_next_task(sut);
 }
 
 TEST(TaskQueueTest, ConcurrentProducersAndCompleterExecuteEveryTaskOnce) {
@@ -513,7 +520,7 @@ TEST(TaskQueueTest, ConcurrentProducersAndCompleterExecuteEveryTaskOnce) {
             }
 
             completed_count.fetch_add(1, std::memory_order_relaxed);
-            sut.on_task_complete();
+            run_next_task(sut);
         }
     }};
 
@@ -529,4 +536,84 @@ TEST(TaskQueueTest, ConcurrentProducersAndCompleterExecuteEveryTaskOnce) {
     for (const auto& executed : task_executions) {
         EXPECT_EQ(executed.load(std::memory_order_relaxed), 1U);
     }
+}
+
+TEST(TaskQueueTest, ReleaseReturnsNullWithoutWaiters) {
+
+    // Arrange
+    task_queue sut;
+    test_task  task{[](test_task*) noexcept {}};
+    sut.enqueue(&task);
+
+    // Act
+    const auto* next = sut.release();
+
+    // Assert
+    EXPECT_EQ(next, nullptr);
+}
+
+TEST(TaskQueueTest, ReleaseReturnsWaiterWithoutStartingIt) {
+
+    // Arrange
+    task_queue sut;
+    bool       waiter_started{false};
+    test_task  holder{[](test_task*) noexcept {}};
+    test_task  waiter{[&waiter_started](test_task*) noexcept { waiter_started = true; }};
+    sut.enqueue(&holder);
+    sut.enqueue(&waiter);
+
+    // Act
+    auto* next = sut.release();
+
+    // Assert
+    ASSERT_EQ(next, &waiter);
+    EXPECT_FALSE(waiter_started);
+
+    next->execute_(next);
+    run_next_task(sut);
+}
+
+TEST(TaskQueueTest, TryEnqueueFailsBeforeReleasedWaiterStarts) {
+
+    // Arrange
+    task_queue sut;
+    test_task  holder{[](test_task*) noexcept {}};
+    test_task  waiter{[](test_task*) noexcept {}};
+    test_task  contender{[](test_task*) noexcept {}};
+    sut.enqueue(&holder);
+    sut.enqueue(&waiter);
+    auto* next = sut.release();
+    ASSERT_EQ(next, &waiter);
+
+    // Act
+    const bool contender_started = sut.try_enqueue(&contender);
+
+    // Assert
+    EXPECT_FALSE(contender_started);
+
+    next->execute_(next);
+    run_next_task(sut);
+}
+
+TEST(TaskQueueTest, ReleaseDetachesReturnedWaiter) {
+
+    // Arrange
+    task_queue sut;
+    test_task  holder{[](test_task*) noexcept {}};
+    test_task  first{[](test_task*) noexcept {}};
+    test_task  second{[](test_task*) noexcept {}};
+    sut.enqueue(&holder);
+    sut.enqueue(&first);
+    sut.enqueue(&second);
+
+    // Act
+    auto* next = sut.release();
+
+    // Assert
+    ASSERT_TRUE(next == &first || next == &second);
+    EXPECT_EQ(next->next_, nullptr);
+
+    next->execute_(next);
+    run_next_task(sut);
+    run_next_task(sut);
 }
