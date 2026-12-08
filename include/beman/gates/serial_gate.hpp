@@ -29,11 +29,9 @@ struct queue_access_trait {
         BEMAN_GATES_PROFILE_SCOPE_NAMED("serial_gate::enqueue");
         queue->enqueue(task);
     }
-    static void on_scope_complete(queue_type* queue) {
+    static task_base* on_scope_complete(queue_type* queue) {
         BEMAN_GATES_PROFILE_SCOPE_NAMED("serial_gate::queue scope complete");
-        if (auto* next = queue->release()) {
-            next->execute_(next);
-        }
+        return queue->release();
     }
 };
 
@@ -46,11 +44,9 @@ struct speculative_queue_access_trait {
         BEMAN_GATES_PROFILE_SCOPE_NAMED("serial_gate::try_enqueue");
         return queue->try_enqueue(task);
     }
-    static void on_scope_complete(queue_type* queue) {
+    static task_base* on_scope_complete(queue_type* queue) {
         BEMAN_GATES_PROFILE_SCOPE_NAMED("serial_gate::try_enqueue scope complete");
-        if (auto* next = queue->release()) {
-            next->execute_(next);
-        }
+        return queue->release();
     }
 };
 

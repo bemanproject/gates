@@ -12,17 +12,117 @@ import beman.execution;
     #include <beman/gates/busy_error.hpp>
     #include <beman/gates/detail/profiling.hpp>
     #include <beman/gates/detail/task_base.hpp>
-    #include <beman/gates/detail/task_queue.hpp>
     #include <beman/gates/detail/generic_sender.hpp>
 
     #include <beman/execution/execution.hpp>
 #endif
 
+#ifndef BEMAN_HAS_IMPORT_STD
+    #include <type_traits>
+#endif
+
 namespace beman::gates::detail {
+
+/// A collection of pending callbacks for one queue that need to be drained on one thread.
+template <typename Queue>
+struct queue_drain {
+    /// Dispatches the start callbacks in `ready` and the exit callback `completion` for `queue`.
+    ///
+    /// Invokes each start callback once in list order, then invokes `completion` once after those callbacks return.
+    /// All invocations occur on the calling thread.
+    ///
+    /// If `ready` is null, invokes `completion` before returning. During that callback, any drain for `queue` that was
+    /// active on entry is unavailable for deferral.
+    ///
+    /// When `ready` is non-null, this call may return before invoking the supplied
+    /// callbacks.
+    ///
+    /// - Requires: `ready` is null or points to a finite, null-terminated list.
+    /// - Requires: `completion` points to a node outside `ready`, and `completion->next_` is null.
+    /// - Requires: None of the supplied nodes is already pending in a drain. Each node has a valid callback
+    ///   and remains alive until its callback begins. The drain has exclusive use of `next_` until then.
+    static void complete(Queue* queue, task_base* ready, task_base* completion) noexcept {
+        if (!ready) {
+            complete_inline(queue, completion);
+        } else if (!try_defer(queue, ready, completion)) {
+            queue_drain{queue, ready, completion}.drain();
+        }
+    }
+
+  private:
+    queue_drain(Queue* queue, task_base* ready, task_base* completion) noexcept
+        : queue_{queue}, ready_{ready}, completions_{completion} {}
+
+    /// Invokes the callback in `completion`, temporarily disabling deferral to the active drain if that drain belongs
+    /// to `queue`.
+    ///
+    /// - Requires: `completion` points to a live node with a valid `execute_` callback.
+    static void complete_inline(Queue* queue, task_base* completion) noexcept {
+        BEMAN_GATES_PROFILE_SCOPE_NAMED("queue_drain::complete_inline");
+        auto* previous = active_;
+        if (previous && previous->queue_ == queue) {
+            // The callback may wait for work that would otherwise be deferred to this drain.
+            active_ = nullptr;
+        }
+        completion->execute_(completion);
+        active_ = previous;
+    }
+
+    /// If the active drain is for `queue` and has no starts pending, transfers the start list `ready` and exit
+    /// callback `completion` to it and returns `true`. Otherwise, returns `false` and the caller retains both inputs.
+    ///
+    /// - Requires: `ready` and `completion` satisfy the node requirements of `complete()`.
+    [[nodiscard]] static bool try_defer(Queue* queue, task_base* ready, task_base* completion) noexcept {
+        auto* drain = active_;
+        if (!drain || drain->queue_ != queue || drain->ready_) {
+            return false;
+        }
+        BEMAN_GATES_PROFILE_SCOPE_NAMED("queue_drain::try_defer");
+
+        drain->ready_       = ready;
+        completion->next_   = drain->completions_;
+        drain->completions_ = completion;
+        return true;
+    }
+
+    /// Drains the callbacks that start newly admitted tasks and the callbacks that signal completion of scope exits.
+    ///
+    /// Makes this the active drain while invoking task-start callbacks, including those deferred to it. Once no starts
+    /// remain, restores the previous active drain and invokes the pending completion callbacks.
+    void drain() noexcept {
+        BEMAN_GATES_PROFILE_SCOPE_NAMED("queue_drain::drain");
+        auto* previous = active_;
+        active_        = this;
+        while (auto* task = ready_) {
+            BEMAN_GATES_PROFILE_SCOPE_NAMED("queue_drain::deliver new admission");
+            ready_      = task->next_;
+            task->next_ = nullptr;
+            task->execute_(task);
+        }
+        active_ = previous;
+
+        // Invoking completions in reverse order of deferral preserves the order in which
+        // they ran as the old recursive calls returned.
+        while (auto* done = completions_) {
+            BEMAN_GATES_PROFILE_SCOPE_NAMED("queue_drain::deliver exit completion");
+            completions_ = done->next_;
+            done->execute_(done); // May destroy its own operation state.
+        }
+    }
+
+    /// The currently active drain for the thread, if any.
+    inline static thread_local queue_drain* active_ = nullptr;
+    /// The queue from which we drain tasks.
+    Queue* queue_;
+    /// The set of "ready" tasks to be executed during the drain.
+    task_base* ready_;
+    /// The set of deferred exit completions to be executed after the ready tasks.
+    task_base* completions_;
+};
 
 /// Operation state completing the execution of a task in the task queue described by `QueueTraits`.
 template <typename QueueTraits, ::beman::execution::receiver Receiver>
-struct complete_state {
+struct complete_state : private task_base {
     /// This is an operation state.
     using operation_state_concept = ::beman::execution::operation_state_tag;
 
@@ -33,8 +133,11 @@ struct complete_state {
     /// Start the operation of completing executing in the task queue.
     void start() & noexcept {
         BEMAN_GATES_PROFILE_SCOPE_NAMED("op_complete::start");
-        QueueTraits::on_scope_complete(queue_);
-        ::beman::execution::set_value(std::move(receiver_));
+        this->execute_ = [](task_base* self) noexcept {
+            ::beman::execution::set_value(std::move(static_cast<complete_state*>(self)->receiver_));
+        };
+        auto* ready = QueueTraits::on_scope_complete(queue_);
+        queue_drain<typename QueueTraits::queue_type>::complete(queue_, ready, this);
     }
 
   private:

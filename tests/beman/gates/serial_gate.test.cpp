@@ -3,15 +3,20 @@
 #include <beman/gates/serial_gate.hpp>
 #include <beman/execution/execution.hpp>
 
+#include "completion_call_depth.hpp"
+
 #include <gtest/gtest.h>
 #include <thread>
 #include <atomic>
 #include <chrono>
 #include <future>
 #include <semaphore>
+#include <utility>
 
 namespace ex = beman::execution;
 using namespace beman::gates;
+using beman::gates::tests::completion_call_depth;
+using beman::gates::tests::measure_completion_call_depth;
 
 TEST(SerialGateTest, SerialGateAcquireReturnsAScope) {
     using t = decltype(serial_gate{}.acquire());
@@ -141,4 +146,87 @@ TEST(SerialGateTest, SerialGateCanExecuteMultipleWorkItemsSerially) {
 
     // Assert
     EXPECT_EQ(counter.load(std::memory_order_relaxed), 3);
+}
+
+TEST(SerialGateTest, QueuedWorkCompletesWithBoundedStackDepth) {
+    // Arrange
+    constexpr int         waiter_count = 512;
+    serial_gate           sut;
+    ex::counting_scope    scope;
+    ex::run_loop          holder_loop;
+    completion_call_depth depth;
+    const auto            token = scope.get_token();
+
+    // Act
+    ex::spawn(ex::within(sut.acquire(), ex::schedule(holder_loop.get_scheduler())), token);
+    for (int i = 0; i < waiter_count; ++i) {
+        ex::spawn(ex::within(sut.acquire(), measure_completion_call_depth(depth)), token);
+    }
+    holder_loop.finish();
+    holder_loop.run();
+    ex::sync_wait(scope.join());
+
+    // Assert
+    EXPECT_EQ(depth.maximum, 1);
+}
+
+TEST(SerialGateTest, WorkStartedByWaiterExitCallbackCompletesInline) {
+    // Arrange
+    serial_gate        sut;
+    ex::counting_scope scope;
+    ex::run_loop       holder_loop;
+    const auto         token               = scope.get_token();
+    bool               reentrant_completed = false;
+    bool               completed_inline    = false;
+
+    // Act
+    // Queue another acquisition so releasing the reentrant scope has work to start.
+    auto enqueue_waiter =
+        ex::just() | ex::then([&]() noexcept { ex::spawn(ex::within(sut.acquire(), ex::just()), token); });
+    auto reentrant = ex::within(sut.acquire(), std::move(enqueue_waiter)) |
+                     ex::then([&]() noexcept { reentrant_completed = true; });
+    auto on_exit   = ex::then([&]() noexcept {
+        ex::spawn(std::move(reentrant), token);
+        completed_inline = reentrant_completed;
+    });
+
+    ex::spawn(ex::within(sut.acquire(), ex::schedule(holder_loop.get_scheduler())), token);
+    ex::spawn(ex::within(sut.acquire(), ex::just()) | std::move(on_exit), token);
+    holder_loop.finish();
+    holder_loop.run();
+    ex::sync_wait(scope.join());
+
+    // Assert
+    EXPECT_TRUE(completed_inline);
+}
+
+TEST(SerialGateTest, QueuedWorkStartsOnTheReleasingThread) {
+    // Arrange
+    serial_gate        sut;
+    ex::counting_scope scope;
+    ex::run_loop       holder_loop;
+    ex::run_loop       waiter_loop;
+    const auto         token = scope.get_token();
+    std::thread::id    successor_thread;
+
+    auto successor = ex::just() | ex::then([&]() noexcept { successor_thread = std::this_thread::get_id(); });
+
+    // Act
+    ex::spawn(ex::within(sut.acquire(), ex::schedule(holder_loop.get_scheduler())), token);
+    ex::spawn(ex::within(sut.acquire(), ex::schedule(waiter_loop.get_scheduler())), token);
+    holder_loop.finish();
+    holder_loop.run();
+
+    ex::spawn(ex::within(sut.acquire(), std::move(successor)), token);
+    const auto thread_while_suspended = successor_thread;
+
+    waiter_loop.finish();
+    std::thread worker{[&] { waiter_loop.run(); }};
+    const auto  worker_id = worker.get_id();
+    worker.join();
+    ex::sync_wait(scope.join());
+
+    // Assert
+    EXPECT_EQ(thread_while_suspended, std::thread::id{});
+    EXPECT_EQ(successor_thread, worker_id);
 }
