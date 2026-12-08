@@ -23,8 +23,8 @@ namespace beman::gates::detail {
 
 /// A simple, low-level task queue.
 ///
-/// - Requires: all tasks accepted by `enqueue()` or `try_enqueue()` need to be completed before the queue is
-///   destroyed.
+/// - Requires: all tasks accepted by `enqueue()` or `try_enqueue()` need to be completed (and `release()` called)
+///   before the queue is destroyed.
 /// - Note: the order of execution of tasks is not guaranteed.
 struct task_queue {
 
@@ -37,12 +37,14 @@ struct task_queue {
 
     /// Adds `t` to the execution queue.
     ///
-    /// If the queue is empty, starts the task immediately. Otherwise, the task will be started after the currently
-    /// executing task completes.
+    /// Acquiring an empty queue also admits a task (GATE-ADMIT) and invokes its callback. Otherwise, the task waits
+    /// for a later release.
     ///
-    /// - Requires: `t` must not be in the queue already.
-    /// - Requires: `on_task_complete()` must be called after the task completes.
-    /// - Requires: `t` must not be destroyed before `on_task_complete()` is called for it.
+    /// - Requires: `t` is not in the queue already.
+    /// - Requires: `t` remains alive until its execution callback is invoked.
+    /// - Requires: `release()` is called exactly once after the task completes.
+    /// - Note: The queue uses `t->next_` to link pending tasks. The caller must leave that link alone while the task
+    ///   is pending.
     void enqueue(task_base* t) {
         t->next_ = head_.load(std::memory_order_relaxed);
         while (!head_.compare_exchange_weak(t->next_, t, std::memory_order_release, std::memory_order_relaxed)) {
@@ -57,9 +59,9 @@ struct task_queue {
     ///
     /// Returns `true` if the queue was idle and `t` was started; otherwise returns `false` without starting `t`.
     ///
-    /// - Requires: `t` must not be in the queue already.
-    /// - Requires: if this returns `true`, `on_task_complete()` must be called after the task completes.
-    /// - Requires: if this returns `true`, `t` must not be destroyed before `on_task_complete()` is called for it.
+    /// - Requires: `t` is not in the queue already.
+    /// - Requires: if `t` is started, `t` remains alive until its execution callback is invoked.
+    /// - Requires: if `t` is started, `release()` is called exactly once after the task completes.
     bool try_enqueue(task_base* t) {
         size_t expected = 0;
         if (!count_.compare_exchange_strong(expected, 1, std::memory_order_acq_rel)) {
@@ -69,14 +71,15 @@ struct task_queue {
         return true;
     }
 
-    /// Notifies the queue that a task accepted by `enqueue()` or `try_enqueue()` has completed.
+    /// Performs GATE-RELEASE and, if a successor is available, GATE-ADMIT.
+    /// Returns the admitted task with its slot already reserved, or nullptr. The caller must invoke its callback.
     ///
-    /// - Requires: `enqueue()` must have been called before the task started executing, or `try_enqueue()` must have
-    ///   returned `true` for the task.
-    void on_task_complete() {
+    /// - Requires: the task occupying the slot has completed.
+    [[nodiscard]] task_base* release() noexcept {
         if (count_.fetch_sub(1, ::std::memory_order_acq_rel) > 1) {
-            start_next_task();
+            return pop_next_task();
         }
+        return nullptr;
     }
 
   private:
@@ -86,6 +89,7 @@ struct task_queue {
         while (old != nullptr) {
             auto* next = old->next_;
             if (head_.compare_exchange_weak(old, next, std::memory_order_acquire, std::memory_order_acquire)) {
+                old->next_ = nullptr;
                 return old;
             }
         }
@@ -94,12 +98,18 @@ struct task_queue {
 
     /// Starts executing the next task in the queue.
     void start_next_task() {
+        auto* next = pop_next_task();
+        next->execute_(next);
+    }
+
+    /// Removes the next task when the scheduling counter guarantees one is available.
+    task_base* pop_next_task() noexcept {
         task_base* next;
         while ((next = pop()) == nullptr) {
             // Should never happen.
             // `count_` says a task exists, but we increment `count_` after we enqueue the task.
         }
-        next->execute_(next);
+        return next;
     }
 
   private:

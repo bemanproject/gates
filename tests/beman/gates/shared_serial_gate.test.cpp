@@ -3,17 +3,22 @@
 #include <beman/gates/shared_serial_gate.hpp>
 #include <beman/execution/execution.hpp>
 
+#include "completion_call_depth.hpp"
+
 #include <gtest/gtest.h>
 
 #include <atomic>
-#include <chrono>
 #include <concepts>
+#include <functional>
 #include <future>
 #include <semaphore>
 #include <thread>
+#include <utility>
 
 namespace ex = beman::execution;
 using namespace beman::gates;
+using beman::gates::tests::completion_call_depth;
+using beman::gates::tests::measure_completion_call_depth;
 
 TEST(SharedSerialGateTest, AcquisitionFunctionsReturnScopes) {
     // Arrange
@@ -71,155 +76,229 @@ TEST(SharedSerialGateTest, SharedAccessesCanOverlap) {
 
 TEST(SharedSerialGateTest, WriterPreferenceBlocksReadersBehindWaitingWriter) {
     // Arrange
-    shared_serial_gate    sut;
-    std::binary_semaphore holder_started{0};
-    std::binary_semaphore release_holder{0};
-    std::binary_semaphore writer_started{0};
-    std::binary_semaphore release_writer{0};
-    std::atomic<bool>     later_reader_invoked{false};
+    shared_serial_gate sut;
+    ex::counting_scope scope;
+    ex::run_loop       first_reader_loop;
+    ex::run_loop       writer_loop;
+    const auto         token                = scope.get_token();
+    bool               later_reader_started = false;
+
+    auto later_reader = ex::just() | ex::then([&]() noexcept { later_reader_started = true; });
 
     // Act
-    std::thread holder{[&] {
-        ex::sync_wait(ex::within(sut.acquire_shared(), ex::just() | ex::then([&] {
-                                                           holder_started.release();
-                                                           release_holder.acquire();
-                                                       })));
-    }};
-    holder_started.acquire();
+    ex::spawn(ex::within(sut.acquire_shared(), ex::schedule(first_reader_loop.get_scheduler())), token);
+    ex::spawn(ex::within(sut.acquire(), ex::schedule(writer_loop.get_scheduler())), token);
+    ex::spawn(ex::within(sut.acquire_shared(), std::move(later_reader)), token);
 
-    std::thread writer{[&] {
-        ex::sync_wait(ex::within(sut.acquire(), ex::just() | ex::then([&] {
-                                                    writer_started.release();
-                                                    release_writer.acquire();
-                                                })));
-    }};
+    first_reader_loop.finish();
+    first_reader_loop.run();
+    const bool reader_started_before_writer_release = later_reader_started;
 
-    // A shared try-acquisition succeeds while only the holder is active, and fails once the writer is pending.
-    bool       writer_is_pending{false};
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (std::chrono::steady_clock::now() < deadline && !writer_is_pending) {
-        try {
-            ex::sync_wait(ex::within(sut.try_acquire_shared(), ex::just()));
-        } catch (const busy_error&) {
-            writer_is_pending = true;
-        }
-        std::this_thread::yield();
-    }
-    ASSERT_TRUE(writer_is_pending);
+    writer_loop.finish();
+    writer_loop.run();
+    ex::sync_wait(scope.join());
 
-    std::thread later_reader{[&] {
-        ex::sync_wait(ex::within(sut.acquire_shared(), ex::just() | ex::then([&] {
-                                                           later_reader_invoked.store(true, std::memory_order_relaxed);
-                                                       })));
-    }};
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
     // Assert
-    EXPECT_FALSE(later_reader_invoked.load(std::memory_order_relaxed));
-
-    release_holder.release();
-    writer_started.acquire();
-    EXPECT_FALSE(later_reader_invoked.load(std::memory_order_relaxed));
-
-    release_writer.release();
-    holder.join();
-    writer.join();
-    later_reader.join();
-
-    EXPECT_TRUE(later_reader_invoked.load(std::memory_order_relaxed));
+    EXPECT_FALSE(reader_started_before_writer_release);
+    EXPECT_TRUE(later_reader_started);
 }
 
-TEST(SharedSerialGateTest, ExclusiveAccessExcludesSharedAndExclusiveAccesses) {
+namespace {
+
+void check_exclusive_access_blocks(auto acquire_contender) {
     // Arrange
-    shared_serial_gate    sut;
-    std::binary_semaphore writer_started{0};
-    std::binary_semaphore release_writer{0};
-    std::atomic<bool>     shared_invoked{false};
-    std::atomic<bool>     second_writer_invoked{false};
+    shared_serial_gate sut;
+    ex::counting_scope scope;
+    ex::run_loop       writer_loop;
+    const auto         token             = scope.get_token();
+    bool               contender_started = false;
+
+    auto contender = ex::just() | ex::then([&]() noexcept { contender_started = true; });
 
     // Act
-    std::thread writer{[&] {
-        ex::sync_wait(ex::within(sut.acquire(), ex::just() | ex::then([&] {
-                                                    writer_started.release();
-                                                    release_writer.acquire();
-                                                })));
-    }};
-    writer_started.acquire();
+    ex::spawn(ex::within(sut.acquire(), ex::schedule(writer_loop.get_scheduler())), token);
+    ex::spawn(ex::within(std::invoke(acquire_contender, sut), std::move(contender)), token);
+    const bool contender_started_before_release = contender_started;
 
-    std::thread shared{[&] {
-        ex::sync_wait(ex::within(sut.acquire_shared(), ex::just() | ex::then([&] {
-                                                           shared_invoked.store(true, std::memory_order_relaxed);
-                                                       })));
-    }};
-    std::thread second_writer{[&] {
-        ex::sync_wait(ex::within(sut.acquire(), ex::just() | ex::then([&] {
-                                                    second_writer_invoked.store(true, std::memory_order_relaxed);
-                                                })));
-    }};
+    writer_loop.finish();
+    writer_loop.run();
+    ex::sync_wait(scope.join());
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
     // Assert
-    EXPECT_FALSE(shared_invoked.load(std::memory_order_relaxed));
-    EXPECT_FALSE(second_writer_invoked.load(std::memory_order_relaxed));
+    EXPECT_FALSE(contender_started_before_release);
+    EXPECT_TRUE(contender_started);
+}
 
-    release_writer.release();
-    writer.join();
-    shared.join();
-    second_writer.join();
+} // namespace
 
-    EXPECT_TRUE(shared_invoked.load(std::memory_order_relaxed));
-    EXPECT_TRUE(second_writer_invoked.load(std::memory_order_relaxed));
+TEST(SharedSerialGateTest, ExclusiveAccessBlocksSharedAccess) {
+    check_exclusive_access_blocks(&shared_serial_gate::acquire_shared);
+}
+
+TEST(SharedSerialGateTest, ExclusiveAccessBlocksAnotherExclusiveAccess) {
+    check_exclusive_access_blocks(&shared_serial_gate::acquire);
 }
 
 TEST(SharedSerialGateTest, TryAccessReportsBusyForIncompatibleAccess) {
     // Arrange
-    shared_serial_gate    sut;
-    std::binary_semaphore shared_started{0};
-    std::binary_semaphore release_shared{0};
+    shared_serial_gate sut;
+    ex::counting_scope scope;
+    ex::run_loop       reader_loop;
+    ex::run_loop       writer_loop;
+    const auto         token          = scope.get_token();
+    bool               exclusive_busy = false;
+    bool               shared_busy    = false;
+
+    auto record_busy = [](bool& busy) { return ex::upon_error([&busy](const busy_error&) noexcept { busy = true; }); };
 
     // Act
-    std::thread shared{[&] {
-        ex::sync_wait(ex::within(sut.acquire_shared(), ex::just() | ex::then([&] {
-                                                           shared_started.release();
-                                                           release_shared.acquire();
-                                                       })));
-    }};
-    shared_started.acquire();
+    ex::spawn(ex::within(sut.acquire_shared(), ex::schedule(reader_loop.get_scheduler())), token);
+    ex::spawn(ex::within(sut.try_acquire(), ex::just()) | record_busy(exclusive_busy), token);
+    const bool exclusive_reported_busy = exclusive_busy;
+    reader_loop.finish();
+    reader_loop.run();
 
-    bool exclusive_busy{false};
-    try {
-        ex::sync_wait(ex::within(sut.try_acquire(), ex::just()));
-    } catch (const busy_error&) {
-        exclusive_busy = true;
-    }
+    ex::spawn(ex::within(sut.acquire(), ex::schedule(writer_loop.get_scheduler())), token);
+    ex::spawn(ex::within(sut.try_acquire_shared(), ex::just()) | record_busy(shared_busy), token);
+    const bool shared_reported_busy = shared_busy;
+    writer_loop.finish();
+    writer_loop.run();
+    ex::sync_wait(scope.join());
+
+    const bool exclusive_succeeded = ex::sync_wait(ex::within(sut.try_acquire(), ex::just())).has_value();
+
     // Assert
-    EXPECT_TRUE(exclusive_busy);
-
-    release_shared.release();
-    shared.join();
-
-    std::binary_semaphore writer_started{0};
-    std::binary_semaphore release_writer{0};
-    std::thread           writer{[&] {
-        ex::sync_wait(ex::within(sut.acquire(), ex::just() | ex::then([&] {
-                                                    writer_started.release();
-                                                    release_writer.acquire();
-                                                })));
-    }};
-    writer_started.acquire();
-
-    bool shared_busy{false};
-    try {
-        ex::sync_wait(ex::within(sut.try_acquire_shared(), ex::just()));
-    } catch (const busy_error&) {
-        shared_busy = true;
-    }
-    EXPECT_TRUE(shared_busy);
-
-    release_writer.release();
-    writer.join();
-
-    bool exclusive_succeeded{false};
-    ex::sync_wait(ex::within(sut.try_acquire(), ex::just() | ex::then([&] { exclusive_succeeded = true; })));
+    EXPECT_TRUE(exclusive_reported_busy);
+    EXPECT_TRUE(shared_reported_busy);
     EXPECT_TRUE(exclusive_succeeded);
+}
+
+TEST(SharedSerialGateTest, ReleasingWriterDispatchesEveryReaderInTheBatch) {
+    // Arrange
+    shared_serial_gate sut;
+    ex::counting_scope scope;
+    ex::run_loop       holder_loop;
+    int                readers_started             = 0;
+    int                readers_started_before_join = 0;
+
+    // Act
+    ex::spawn(ex::within(sut.acquire(), ex::schedule(holder_loop.get_scheduler())), scope.get_token());
+    auto reader = ex::within(sut.acquire_shared(), ex::just() | ex::then([&]() noexcept { ++readers_started; }));
+    ex::spawn(reader, scope.get_token());
+    ex::spawn(reader, scope.get_token());
+    holder_loop.finish();
+    holder_loop.run();
+    readers_started_before_join = readers_started;
+    ex::sync_wait(scope.join());
+
+    // Assert
+    ASSERT_EQ(readers_started_before_join, 2);
+}
+
+TEST(SharedSerialGateTest, QueuedWritersCompleteWithBoundedStackDepth) {
+    // Arrange
+    constexpr int         writer_count = 512;
+    shared_serial_gate    sut;
+    ex::counting_scope    scope;
+    ex::run_loop          holder_loop;
+    completion_call_depth depth;
+    const auto            token = scope.get_token();
+
+    // Act
+    ex::spawn(ex::within(sut.acquire(), ex::schedule(holder_loop.get_scheduler())), token);
+    for (int i = 0; i < writer_count; ++i) {
+        ex::spawn(ex::within(sut.acquire(), measure_completion_call_depth(depth)), token);
+    }
+    holder_loop.finish();
+    holder_loop.run();
+    ex::sync_wait(scope.join());
+
+    // Assert
+    EXPECT_EQ(depth.maximum, 1);
+}
+
+TEST(SharedSerialGateTest, SynchronousReaderExitsBeforeNextReaderInBatchStarts) {
+    // Arrange
+    shared_serial_gate sut;
+    ex::counting_scope scope;
+    ex::run_loop       holder_loop;
+    const auto         token                            = scope.get_token();
+    int                readers_completed                = 0;
+    int                completions_at_last_reader_start = -1;
+
+    auto body = ex::just() | ex::then([&]() noexcept { completions_at_last_reader_start = readers_completed; });
+
+    // Act
+    auto reader = ex::within(sut.acquire_shared(), body) | ex::then([&]() noexcept { ++readers_completed; });
+    ex::spawn(ex::within(sut.acquire(), ex::schedule(holder_loop.get_scheduler())), token);
+    ex::spawn(reader, token);
+    ex::spawn(reader, token);
+    holder_loop.finish();
+    holder_loop.run();
+    ex::sync_wait(scope.join());
+
+    // Assert
+    EXPECT_EQ(completions_at_last_reader_start, 1);
+    EXPECT_EQ(readers_completed, 2);
+}
+
+TEST(SharedSerialGateTest, WaitingWriterRunsOnLastReadersCompletionThread) {
+    // Arrange
+    shared_serial_gate sut;
+    ex::counting_scope scope;
+    ex::run_loop       holder_loop;
+    ex::run_loop       first_reader_loop;
+    ex::run_loop       last_reader_loop;
+    const auto         token = scope.get_token();
+    std::thread::id    writer_thread;
+
+    auto writer = ex::just() | ex::then([&]() noexcept { writer_thread = std::this_thread::get_id(); });
+
+    // Act
+    ex::spawn(ex::within(sut.acquire(), ex::schedule(holder_loop.get_scheduler())), token);
+    ex::spawn(ex::within(sut.acquire_shared(), ex::schedule(first_reader_loop.get_scheduler())), token);
+    ex::spawn(ex::within(sut.acquire_shared(), ex::schedule(last_reader_loop.get_scheduler())), token);
+    holder_loop.finish();
+    holder_loop.run();
+
+    ex::spawn(ex::within(sut.acquire(), std::move(writer)), token);
+    first_reader_loop.finish();
+    first_reader_loop.run();
+    const auto thread_after_first_reader = writer_thread;
+
+    last_reader_loop.finish();
+    std::thread worker{[&] { last_reader_loop.run(); }};
+    const auto  worker_id = worker.get_id();
+    worker.join();
+    ex::sync_wait(scope.join());
+
+    // Assert
+    EXPECT_EQ(thread_after_first_reader, std::thread::id{});
+    EXPECT_EQ(writer_thread, worker_id);
+}
+
+TEST(SharedSerialGateTest, QueuedReaderCanCompleteNestedSharedAccessInline) {
+    // Arrange
+    shared_serial_gate sut;
+    ex::counting_scope scope;
+    ex::run_loop       holder_loop;
+    const auto         token            = scope.get_token();
+    bool               inner_completed  = false;
+    bool               completed_inline = false;
+
+    // Act
+    auto inner = ex::within(sut.acquire_shared(), ex::just()) | ex::then([&]() noexcept { inner_completed = true; });
+    auto outer = ex::just() | ex::then([&]() noexcept {
+                     ex::spawn(std::move(inner), token);
+                     completed_inline = inner_completed;
+                 });
+
+    ex::spawn(ex::within(sut.acquire(), ex::schedule(holder_loop.get_scheduler())), token);
+    ex::spawn(ex::within(sut.acquire_shared(), std::move(outer)), token);
+    holder_loop.finish();
+    holder_loop.run();
+    ex::sync_wait(scope.join());
+
+    // Assert
+    EXPECT_TRUE(completed_inline);
 }
