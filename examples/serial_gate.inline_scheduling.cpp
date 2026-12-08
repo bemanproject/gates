@@ -16,13 +16,16 @@ namespace {
 void* g_stack_base = nullptr;
 
 void on_thread_start() {
-    int x        = 0;
-    g_stack_base = &x;
+    // TODO: enable these to see the stack base for the current thread.
+    // int x        = 0;
+    // g_stack_base = &x;
 }
 
 ptrdiff_t get_stack_size() {
-    char x = 0;
-    return static_cast<char*>(g_stack_base) - static_cast<char*>(&x);
+    // TODO: enable these to see the stack base for the current thread.
+    // char x = 0;
+    // return static_cast<char*>(g_stack_base) - static_cast<char*>(&x);
+    return 0; // Fallback when stack size measurement is disabled.
 }
 
 } // namespace
