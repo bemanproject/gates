@@ -13,7 +13,9 @@ using namespace beman::execution;
 using namespace std::chrono_literals;
 
 namespace {
-void* g_stack_base = nullptr;
+
+// TODO: enable these to see the stack base for the current thread.
+// void* g_stack_base = nullptr;
 
 void on_thread_start() {
     // TODO: enable these to see the stack base for the current thread.
