@@ -59,16 +59,16 @@ struct rw_task_queue {
     /// - Note: The queue uses `t->next_` to link pending tasks. The caller must leave that link alone while the task
     ///   is pending.
     void enqueue(task_base* t, access requested_access) noexcept {
-        bool accepted = false;
+        bool admitted = false;
         data_.apply([&](queue_data& data) noexcept {
-            if (can_start(requested_access, data)) {
-                activate(requested_access, data);
-                accepted = true;
+            if (can_admit(requested_access, data)) {
+                admit(requested_access, data);
+                admitted = true;
             } else {
                 add_pending(t, requested_access, data);
             }
         });
-        if (accepted) {
+        if (admitted) {
             t->execute_(t);
         }
     }
@@ -83,18 +83,18 @@ struct rw_task_queue {
     /// - Requires: if `t` is started, `release()` is called exactly once with the requested access mode after the
     ///   task completes.
     [[nodiscard]] bool try_enqueue(task_base* t, access requested_access) noexcept {
-        bool accepted = false;
+        bool admitted = false;
         data_.apply([&](queue_data& data) noexcept {
-            accepted = can_start(requested_access, data);
-            if (accepted) {
-                activate(requested_access, data);
+            admitted = can_admit(requested_access, data);
+            if (admitted) {
+                admit(requested_access, data);
             }
         });
 
-        if (accepted) {
+        if (admitted) {
             t->execute_(t);
         }
-        return accepted;
+        return admitted;
     }
 
     /// Releases the completed task's slot. Returns a detached list of newly reserved tasks, or `nullptr` if none.
@@ -148,8 +148,8 @@ struct rw_task_queue {
     /// The synchronized queue state.
     synchronized_value<queue_data> data_{::std::in_place};
 
-    /// Returns whether an access can start immediately under the writer-preference policy in `data`.
-    [[nodiscard]] static bool can_start(access requested_access, const queue_data& data) noexcept {
+    /// Returns whether the request can be admitted immediately under the writer-preference policy in `data`.
+    [[nodiscard]] static bool can_admit(access requested_access, const queue_data& data) noexcept {
         if (requested_access == access::shared) {
             return !data.active_writer_ && data.waiting_writers_count_ == 0;
         }
@@ -157,8 +157,8 @@ struct rw_task_queue {
                data.waiting_writers_count_ == 0;
     }
 
-    /// Marks an immediately admitted access as active in `data`.
-    static void activate(access requested_access, queue_data& data) noexcept {
+    /// Performs GATE-ADMIT for an immediate acquisition by reserving access in `data`.
+    static void admit(access requested_access, queue_data& data) noexcept {
         if (requested_access == access::shared) {
             ++data.active_readers_;
         } else {

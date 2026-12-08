@@ -26,32 +26,31 @@ namespace beman::gates::detail {
 /// A collection of pending callbacks for one queue that need to be drained on one thread.
 template <typename Queue>
 struct queue_drain {
-    /// Dispatches the start callbacks in `ready` and the exit callback `completion` for `queue`.
+    /// Dispatches the enter completions in `admitted` and the exit callback `completion` for `queue`.
     ///
-    /// Invokes each start callback once in list order, then invokes `completion` once after those callbacks return.
+    /// Invokes each enter callback once in list order, then invokes `completion` once after those callbacks return.
     /// All invocations occur on the calling thread.
     ///
-    /// If `ready` is null, invokes `completion` before returning. During that callback, any drain for `queue` that was
-    /// active on entry is unavailable for deferral.
+    /// If `admitted` is null, invokes `completion` before returning. During that callback, any drain for `queue`
+    /// that was active on entry is unavailable for deferral.
     ///
-    /// When `ready` is non-null, this call may return before invoking the supplied
-    /// callbacks.
+    /// When `admitted` is non-null, this call may return before invoking the supplied callbacks.
     ///
-    /// - Requires: `ready` is null or points to a finite, null-terminated list.
-    /// - Requires: `completion` points to a node outside `ready`, and `completion->next_` is null.
+    /// - Requires: `admitted` is null or points to a finite, null-terminated list.
+    /// - Requires: `completion` points to a node outside `admitted`, and `completion->next_` is null.
     /// - Requires: None of the supplied nodes is already pending in a drain. Each node has a valid callback
     ///   and remains alive until its callback begins. The drain has exclusive use of `next_` until then.
-    static void complete(Queue* queue, task_base* ready, task_base* completion) noexcept {
-        if (!ready) {
+    static void complete(Queue* queue, task_base* admitted, task_base* completion) noexcept {
+        if (!admitted) {
             complete_inline(queue, completion);
-        } else if (!try_defer(queue, ready, completion)) {
-            queue_drain{queue, ready, completion}.drain();
+        } else if (!try_defer(queue, admitted, completion)) {
+            queue_drain{queue, admitted, completion}.drain();
         }
     }
 
   private:
-    queue_drain(Queue* queue, task_base* ready, task_base* completion) noexcept
-        : queue_{queue}, ready_{ready}, completions_{completion} {}
+    queue_drain(Queue* queue, task_base* admitted, task_base* completion) noexcept
+        : queue_{queue}, admitted_{admitted}, completions_{completion} {}
 
     /// Invokes the callback in `completion`, temporarily disabling deferral to the active drain if that drain belongs
     /// to `queue`.
@@ -68,34 +67,35 @@ struct queue_drain {
         active_ = previous;
     }
 
-    /// If the active drain is for `queue` and has no starts pending, transfers the start list `ready` and exit
-    /// callback `completion` to it and returns `true`. Otherwise, returns `false` and the caller retains both inputs.
+    /// If the active drain is for `queue` and has no enter completions pending, transfers the list `admitted`
+    /// and exit callback `completion` to it and returns `true`. Otherwise, the caller retains both inputs and
+    /// this returns `false`.
     ///
-    /// - Requires: `ready` and `completion` satisfy the node requirements of `complete()`.
-    [[nodiscard]] static bool try_defer(Queue* queue, task_base* ready, task_base* completion) noexcept {
+    /// - Requires: `admitted` and `completion` satisfy the node requirements of `complete()`.
+    [[nodiscard]] static bool try_defer(Queue* queue, task_base* admitted, task_base* completion) noexcept {
         auto* drain = active_;
-        if (!drain || drain->queue_ != queue || drain->ready_) {
+        if (!drain || drain->queue_ != queue || drain->admitted_) {
             return false;
         }
         BEMAN_GATES_PROFILE_SCOPE_NAMED("queue_drain::try_defer");
 
-        drain->ready_       = ready;
+        drain->admitted_    = admitted;
         completion->next_   = drain->completions_;
         drain->completions_ = completion;
         return true;
     }
 
-    /// Drains the callbacks that start newly admitted tasks and the callbacks that signal completion of scope exits.
+    /// Delivers enter completions for admitted requests and then delivers pending exit completions.
     ///
-    /// Makes this the active drain while invoking task-start callbacks, including those deferred to it. Once no starts
-    /// remain, restores the previous active drain and invokes the pending completion callbacks.
+    /// Makes this the active drain while invoking enter callbacks, including those deferred to it. Once no enter
+    /// completions remain, restores the previous active drain and invokes the pending exit callbacks.
     void drain() noexcept {
         BEMAN_GATES_PROFILE_SCOPE_NAMED("queue_drain::drain");
         auto* previous = active_;
         active_        = this;
-        while (auto* task = ready_) {
+        while (auto* task = admitted_) {
             BEMAN_GATES_PROFILE_SCOPE_NAMED("queue_drain::deliver new admission");
-            ready_      = task->next_;
+            admitted_   = task->next_;
             task->next_ = nullptr;
             task->execute_(task);
         }
@@ -114,9 +114,9 @@ struct queue_drain {
     inline static thread_local queue_drain* active_ = nullptr;
     /// The queue from which we drain tasks.
     Queue* queue_;
-    /// The set of "ready" tasks to be executed during the drain.
-    task_base* ready_;
-    /// The set of deferred exit completions to be executed after the ready tasks.
+    /// Admitted requests whose enter completions are pending.
+    task_base* admitted_;
+    /// Deferred exit completions to be delivered after the enter completions.
     task_base* completions_;
 };
 
@@ -136,8 +136,9 @@ struct complete_state : private task_base {
         this->execute_ = [](task_base* self) noexcept {
             ::beman::execution::set_value(std::move(static_cast<complete_state*>(self)->receiver_));
         };
-        auto* ready = QueueTraits::on_scope_complete(queue_);
-        queue_drain<typename QueueTraits::queue_type>::complete(queue_, ready, this);
+        // GATE-RELEASE and any successor admissions (GATE-ADMIT) share one handoff.
+        auto* admitted = QueueTraits::release_and_admit(queue_);
+        queue_drain<typename QueueTraits::queue_type>::complete(queue_, admitted, this);
     }
 
   private:
@@ -171,17 +172,19 @@ struct start_state : task_base {
 
     /// Constructs `*this` from `r` and `q`.
     start_state(Receiver&& r, typename QueueTraits::queue_type* q)
-        : task_base{&do_start}, receiver_{std::forward<Receiver>(r)}, queue_{q} {}
+        : task_base{&complete_acquire}, receiver_{std::forward<Receiver>(r)}, queue_{q} {}
 
-    /// Start the operation of start executing in the task queue.
+    /// Starts the enter operation by submitting an acquisition request.
     void start() & noexcept {
         BEMAN_GATES_PROFILE_SCOPE_NAMED("op_start::start");
+        // The trait performs GATE-ACQUIRE. For GATE-AFTER-ACQUIRE, the queue handles
+        // immediate admission and this operation handles speculative failure.
         if constexpr (QueueTraits::speculative) {
-            if (!QueueTraits::enqueue(queue_, this)) {
+            if (!QueueTraits::try_acquire(queue_, this)) {
                 ::beman::execution::set_error(std::move(receiver_), beman::gates::busy_error{});
             }
         } else {
-            QueueTraits::enqueue(queue_, this);
+            QueueTraits::acquire(queue_, this);
         }
     }
 
@@ -191,9 +194,8 @@ struct start_state : task_base {
     /// The queue in which we need to start executing.
     QueueTraits::queue_type* queue_;
 
-    /// Called when the queue reaches the point where execution of our work can start.
-    /// Completes the start sender by passing the complete sender to be executed when the actual work is complete.
-    static void do_start(task_base* self) noexcept {
+    /// GATE-AFTER-ADMIT for one request. Completes the enter operation with its exit sender.
+    static void complete_acquire(task_base* self) noexcept {
         BEMAN_GATES_PROFILE_SCOPE_NAMED("op_start::accept");
         auto* s = static_cast<start_state<QueueTraits, Receiver>*>(self);
         ::beman::execution::set_value(std::move(s->receiver_), complete_sender_t<QueueTraits>(s->queue_));

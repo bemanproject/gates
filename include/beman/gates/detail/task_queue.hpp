@@ -37,8 +37,8 @@ struct task_queue {
 
     /// Adds `t` to the execution queue.
     ///
-    /// If the queue is empty, starts the task immediately. Otherwise, the task will be started after the currently
-    /// executing task completes.
+    /// Acquiring an empty queue also admits a task (GATE-ADMIT) and invokes its callback. Otherwise, the task waits
+    /// for a later release.
     ///
     /// - Requires: `t` is not in the queue already.
     /// - Requires: `t` remains alive until its execution callback is invoked.
@@ -71,8 +71,8 @@ struct task_queue {
         return true;
     }
 
-    /// Releases the current task's slot. Returns the next task, detached with its slot already reserved, or nullptr.
-    /// The caller must start any returned task.
+    /// Performs GATE-RELEASE and, if a successor is available, GATE-ADMIT.
+    /// Returns the admitted task with its slot already reserved, or nullptr. The caller must invoke its callback.
     ///
     /// - Requires: the task occupying the slot has completed.
     [[nodiscard]] task_base* release() noexcept {
