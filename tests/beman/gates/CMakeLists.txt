@@ -8,6 +8,7 @@ set(ALL_TESTS
     shared_serial_gate
     serialized_access
     task_queue
+    rw_task_queue
     profiling
 )
 message("Tests to be built: ${ALL_TESTS}")

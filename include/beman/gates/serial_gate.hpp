@@ -25,13 +25,13 @@ struct queue_access_trait {
     using queue_type                  = task_queue;
     static constexpr bool speculative = false;
 
-    static void enqueue(queue_type* queue, task_base* task) {
-        BEMAN_GATES_PROFILE_SCOPE_NAMED("serial_gate::enqueue");
+    static void acquire(queue_type* queue, task_base* task) {
+        BEMAN_GATES_PROFILE_SCOPE_NAMED("serial_gate::acquire");
         queue->enqueue(task);
     }
-    static void on_scope_complete(queue_type* queue) {
-        BEMAN_GATES_PROFILE_SCOPE_NAMED("serial_gate::queue scope complete");
-        queue->on_task_complete();
+    static task_base* release_and_admit(queue_type* queue) {
+        BEMAN_GATES_PROFILE_SCOPE_NAMED("serial_gate::release_and_admit");
+        return queue->release();
     }
 };
 
@@ -40,13 +40,13 @@ struct speculative_queue_access_trait {
     using queue_type                  = task_queue;
     static constexpr bool speculative = true;
 
-    static bool enqueue(queue_type* queue, task_base* task) {
-        BEMAN_GATES_PROFILE_SCOPE_NAMED("serial_gate::try_enqueue");
+    static bool try_acquire(queue_type* queue, task_base* task) {
+        BEMAN_GATES_PROFILE_SCOPE_NAMED("serial_gate::try_acquire");
         return queue->try_enqueue(task);
     }
-    static void on_scope_complete(queue_type* queue) {
-        BEMAN_GATES_PROFILE_SCOPE_NAMED("serial_gate::try_enqueue scope complete");
-        queue->on_task_complete();
+    static task_base* release_and_admit(queue_type* queue) {
+        BEMAN_GATES_PROFILE_SCOPE_NAMED("serial_gate::release_and_admit (speculative)");
+        return queue->release();
     }
 };
 
