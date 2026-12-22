@@ -11,6 +11,7 @@ if(BEMAN_GATES_USE_MODULES)
                     gates.hpp
                     busy_error.hpp
                     serial_gate.hpp
+                    ext/cancellable_serial_gate.hpp
                     shared_serial_gate.hpp
                     serialized_access.hpp
                     detail/profiling.hpp
@@ -31,6 +32,7 @@ else()
                     gates.hpp
                     busy_error.hpp
                     serial_gate.hpp
+                    ext/cancellable_serial_gate.hpp
                     shared_serial_gate.hpp
                     serialized_access.hpp
                     detail/profiling.hpp

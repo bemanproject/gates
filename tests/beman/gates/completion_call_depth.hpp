@@ -23,7 +23,7 @@ struct completion_call_depth {
 inline auto measure_completion_call_depth(completion_call_depth& depth) {
     struct depth_guard {
         explicit depth_guard(completion_call_depth& counters) noexcept : counters{counters} {
-            counters.maximum = std::max(counters.maximum, ++counters.current);
+            counters.maximum = (std::max)(counters.maximum, ++counters.current);
         }
         depth_guard(const depth_guard&) = delete;
         ~depth_guard() { --counters.current; }

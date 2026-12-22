@@ -38,13 +38,22 @@ FetchContent_Declare(
     execution
     # SOURCE_DIR ${CMAKE_SOURCE_DIR}/../execution
     GIT_REPOSITORY https://github.com/bemanproject/execution
-    GIT_TAG cd3211e8f2fdeaa4237de3803513438cac20aa2b
-    FIND_PACKAGE_ARGS
-        0.3.0
-        EXACT
-        NAMES beman.execution
-        COMPONENTS execution_headers
+    GIT_TAG 3b4f7cddf83ecc537ce8ba849b47fe6a194ae859
+    # Older 0.3.0 installations lack nest_scopes and would bypass the pinned commit.
+    # Re-enable package discovery once we can require a version that provides nest_scopes.
+    # FIND_PACKAGE_ARGS
+    #     0.3.0
+    #     EXACT
+    #     NAMES beman.execution
+    #     COMPONENTS execution_headers
 )
+# Clang cannot export fortified glibc functions from libstdc++'s std module.
+if(
+    CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
+    AND "stdc++" IN_LIST CMAKE_CXX_IMPLICIT_LINK_LIBRARIES
+)
+    option(BEMAN_USE_STD_MODULE "Enable import std in beman.execution" OFF)
+endif()
 FetchContent_MakeAvailable(execution)
 
 if(BEMAN_GATES_ENABLE_TRACY AND NOT TARGET Tracy::TracyClient)
@@ -121,9 +130,7 @@ endif()
 
 add_subdirectory(include/beman/gates)
 
-set(beman_gates_dependencies
-    [===[beman.execution 0.3.0 EXACT COMPONENTS execution_headers]===]
-)
+set(beman_gates_dependencies [===[beman.execution 0.3.0 EXACT]===])
 if(BEMAN_GATES_ENABLE_TRACY)
     list(APPEND beman_gates_dependencies [===[Tracy CONFIG]===])
 endif()
