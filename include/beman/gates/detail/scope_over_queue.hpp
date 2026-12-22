@@ -208,11 +208,15 @@ struct start_sender_for {
     template <::beman::execution::receiver Receiver>
     using state = start_state<QueueTraits, Receiver>;
 
+    /// Only speculative requests can fail with busy_error.
+    using success    = ::beman::execution::set_value_t(complete_sender_t<QueueTraits>);
+    using signatures = std::conditional_t<
+        QueueTraits::speculative,
+        ::beman::execution::completion_signatures<success, ::beman::execution::set_error_t(busy_error)>,
+        ::beman::execution::completion_signatures<success>>;
+
     /// The type of the start sender for the task queue described by `QueueTraits`.
-    using type = generic_sender<
-        typename QueueTraits::queue_type*,
-        ::beman::execution::completion_signatures<::beman::execution::set_value_t(complete_sender_t<QueueTraits>)>,
-        state>;
+    using type = generic_sender<typename QueueTraits::queue_type*, signatures, state>;
 };
 
 /// The type of the start sender for the task queue described by `QueueTraits`.

@@ -6,6 +6,7 @@ include(GoogleTest)
 set(ALL_TESTS
     serial_gate
     shared_serial_gate
+    cancellable_serial_gate
     serialized_access
     task_queue
     rw_task_queue
