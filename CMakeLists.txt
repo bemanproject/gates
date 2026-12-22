@@ -38,7 +38,7 @@ FetchContent_Declare(
     execution
     # SOURCE_DIR ${CMAKE_SOURCE_DIR}/../execution
     GIT_REPOSITORY https://github.com/bemanproject/execution
-    GIT_TAG cd3211e8f2fdeaa4237de3803513438cac20aa2b
+    GIT_TAG 3b4f7cddf83ecc537ce8ba849b47fe6a194ae859
     FIND_PACKAGE_ARGS
         0.3.0
         EXACT

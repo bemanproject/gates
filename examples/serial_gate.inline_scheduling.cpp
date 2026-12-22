@@ -37,8 +37,8 @@ constexpr size_t log_record_size = 1024;
 struct log_record {
     explicit log_record(std::string msg) : msg_(std::move(msg)) {}
 
-    const std::string msg_;
-    char              buffer_[log_record_size - sizeof(std::string)] = {0};
+    std::string msg_;
+    char        buffer_[log_record_size - sizeof(std::string)] = {0};
 };
 
 void log_operation(const log_record& record) {
