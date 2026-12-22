@@ -47,6 +47,13 @@ FetchContent_Declare(
     #     NAMES beman.execution
     #     COMPONENTS execution_headers
 )
+# Clang cannot export fortified glibc functions from libstdc++'s std module.
+if(
+    CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
+    AND "stdc++" IN_LIST CMAKE_CXX_IMPLICIT_LINK_LIBRARIES
+)
+    option(BEMAN_USE_STD_MODULE "Enable import std in beman.execution" OFF)
+endif()
 FetchContent_MakeAvailable(execution)
 
 if(BEMAN_GATES_ENABLE_TRACY AND NOT TARGET Tracy::TracyClient)
