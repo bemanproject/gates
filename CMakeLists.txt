@@ -39,11 +39,13 @@ FetchContent_Declare(
     # SOURCE_DIR ${CMAKE_SOURCE_DIR}/../execution
     GIT_REPOSITORY https://github.com/bemanproject/execution
     GIT_TAG 3b4f7cddf83ecc537ce8ba849b47fe6a194ae859
-    FIND_PACKAGE_ARGS
-        0.3.0
-        EXACT
-        NAMES beman.execution
-        COMPONENTS execution_headers
+    # Older 0.3.0 installations lack nest_scopes and would bypass the pinned commit.
+    # Re-enable package discovery once we can require a version that provides nest_scopes.
+    # FIND_PACKAGE_ARGS
+    #     0.3.0
+    #     EXACT
+    #     NAMES beman.execution
+    #     COMPONENTS execution_headers
 )
 FetchContent_MakeAvailable(execution)
 
@@ -121,9 +123,7 @@ endif()
 
 add_subdirectory(include/beman/gates)
 
-set(beman_gates_dependencies
-    [===[beman.execution 0.3.0 EXACT COMPONENTS execution_headers]===]
-)
+set(beman_gates_dependencies [===[beman.execution 0.3.0 EXACT]===])
 if(BEMAN_GATES_ENABLE_TRACY)
     list(APPEND beman_gates_dependencies [===[Tracy CONFIG]===])
 endif()
