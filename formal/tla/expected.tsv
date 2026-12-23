@@ -1,0 +1,3 @@
+# config	module	expected	tier
+SerialGate	SerialGate	ok	fast
+SerialGateDoubleAdmit	SerialGate	invariant:MutualExclusion	fast
