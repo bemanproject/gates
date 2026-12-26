@@ -93,8 +93,9 @@ if work stays within its reservation and the restriction holds for every subset 
 The client must be safe in every permitted order.
 [Lean proof — `protectedWork` and `restrictedSafety`][composition]
 
-**Model check.** Two jobs increment a counter starting at zero. With one holder at a time,
-either order gives two. With two holders, both jobs can read zero and write one.
+**Model check — Exclusive access preserves both increments.** In the
+[counter model](tla/ApplicationNormal.cfg), two jobs increment zero to two
+in either order (`Correct`, `Progress`). With two holders, both jobs can read zero and write one.
 [TLC counterexample — `Correct`](tla/ApplicationOverlap.cfg)
 
 **Invariant — Request conservation.** In every legal gate history, each successful request is
@@ -129,8 +130,11 @@ acquisitions stop, every successful request eventually releases. Each release re
 count by one. Exit completion additionally requires eventual callback delivery.
 [Lean proof — `drains` and `individual`][progress]
 
-**Model check.** TLC checks [`Admission`, `ReleaseProgress` and `Delivery`][gate-protocol] for three
-single-use requests. Waiters can be chosen in any order. If enabled service can be postponed
+**Model check — All three requests finish under fair service.** In the
+[protocol model](tla/GateProtocol.cfg), each successful request is admitted
+and released, and every completion is delivered, regardless of waiter selection.
+[`Admission`, `ReleaseProgress` and `Delivery`][gate-protocol] hold for single-use requests.
+If enabled service can be postponed
 forever, [`Admission` can fail](tla/ProtocolStall.cfg).
 
 **Counterexample — Livelock.** Every job finishes and starts another. The scheduler keeps running
@@ -206,7 +210,7 @@ Assume promised admissions run, enter callbacks run and return, clients start ex
 releases and ready exit completions execute. Every successful request then completes
 without fair waiter selection. [Lean — `invariant`, `service`, `exitDelivery` and `completes`][transition-proof]
 
-**Counterexample — Starvation under continuous arrivals.** TLC checks the selection
+**Counterexample — Starvation under continuous arrivals (accepted).** TLC checks the selection
 rule alone, without assuming eventual admission. Each release selects a waiter, yet
 [one request waits forever](tla/SerialStarvation.cfg) (`WriterAdmitted` fails).
 [exec.gates.general] ¶10 rules out starvation by requiring eventual admission for every successful acquisition.
@@ -305,7 +309,7 @@ Assume promised admissions run, enter callbacks run and return, clients start ex
 releases and ready exit completions execute. Every successful request then completes
 without fair waiter selection. [Lean — `invariant`, `service`, `exitDelivery` and `completes`][transition-proof]
 
-**Counterexample — Writer starvation under continuous arrivals.** Without assuming
+**Counterexample — Writer starvation under continuous arrivals (accepted).** Without assuming
 eventual admission, TLC finds that new readers can keep joining while
 [a writer waits forever](tla/SharedStarvation.cfg) (`WriterAdmitted` fails).
 [exec.gates.general] ¶10 rules out starvation by requiring eventual admission for every successful acquisition.
@@ -395,7 +399,14 @@ Look for `finished = {1}` while `stack = <<1>>`. When request 2 delivers exit,
 
 ### Matching the paper
 
-The implementation matches the paper.
+**The serial queue model permits a handoff the paper forbids.** With
+[two ordinary calls](tla/impl/TaskQueueHistoryPair.cfg), B can deliver its exit
+before A's enter callback runs. No ordering allowed by the paper explains that
+trace (`Explainable` fails).
+
+TLC compares the queue model with the paper's rules. The C++ replay above
+confirms this particular trace. It doesn't establish that the model captures
+every behavior of the C++ implementation.
 
 The [history checker](tla/impl/TaskQueueHistory.tla) keeps possible serial histories after
 each step. It allows ordinary acquisition anywhere between starting and returning,
@@ -409,17 +420,30 @@ It checks observed callback order without requiring a particular callback thread
 
 ### Queue invariants and progress
 
-**Model check.** With [three ordinary calls](tla/impl/TaskQueue.cfg), [one try](tla/impl/TaskQueueMixed.cfg)
-or [two tries](tla/impl/TaskQueueTries.cfg), every required pop has a node, only one request
-holds access at a time, and all calls finish under fair service. The count plus the number
-of pending increments equals the list length plus the number of holders. This explains
-why the accounting checks pass even in the counterexample.
+**Model check — The serial queue model preserves exclusive access.** Every
+required pop has a node, and all calls finish under fair service. TLC checked
+[three ordinary calls](tla/impl/TaskQueue.cfg) and variants with
+[one try](tla/impl/TaskQueueMixed.cfg) or [two tries](tla/impl/TaskQueueTries.cfg).
+These properties still hold in the handoff counterexample above.
+
+The count plus the number of pending increments equals the list length plus the number of holders.
 
 The [queue model](tla/impl/TaskQueue.tla) uses sequentially consistent interleavings, distinct
 single-use nodes and weak fairness of the finite workload. Publishers resume, atomic
 operations make progress, callbacks return and clients eventually release. It abstracts
 [callback draining](../include/beman/gates/detail/scope_over_queue.hpp#L43) at invocation
 and return. It does not check weak memory, address reuse, destruction or thread-local deferral.
+
+**Counterexample — Starvation (accepted).** With recurring arrivals, two writers can alternate
+while an older waiter stays at the bottom of the stack. [`Served` fails](tla/impl/LifoStarvation.cfg)
+even though [`Transfers` holds](tla/impl/LifoTransfers.cfg). [exec.gates.general] ¶10
+requires eventual admission. The [selection model](tla/impl/QueueSelection.tla) starts
+with one holder and one waiter and assumes fair releases and successful queue updates.
+
+**Retry progress.** Even one publisher can [retry forever](tla/impl/QueueRetry.cfg)
+if every weak compare-exchange fails spuriously. Fair attempts alone allow this.
+[`Complete` holds](tla/impl/QueueRetryProgress.cfg) when enabled non-retry steps
+also get fair service. This is a [model assumption](tla/impl/QueueRetry.tla).
 
 ### Other results
 
@@ -429,9 +453,103 @@ and return. It does not check weak memory, address reuse, destruction or thread-
 - [Suspending a publisher indefinitely](tla/impl/TaskQueuePause.cfg) or [disabling dispatch](tla/impl/TaskQueueStall.cfg)
   breaks `Complete`.
 - The [counter client](tla/impl/TaskQueueCounter.tla) [reports two](tla/impl/TaskQueueCounter.cfg).
+  `DrainOrder` checks that each exit leaves no outstanding callback for that release.
   Injecting early release breaks [`Contained`](tla/impl/TaskQueueCounterEarly.cfg) and can lose
   an update ([`Correct`](tla/impl/TaskQueueCounterLost.cfg)). Suppressing the final exit callback
   breaks [`Delivered`](tla/impl/TaskQueueCounterDrop.cfg) and [`Reported`](tla/impl/TaskQueueCounterMissing.cfg).
+
+## `shared_serial_gate` implementation
+
+### Reader batches and writer preference
+
+**Model check — The shared queue model excludes writers for the entire reader batch.**
+The last holder reserves one waiting writer or, if none waits, all waiting readers.
+Even if one reader [finishes before the next starts](tla/impl/RwTaskQueueSplit.cfg)
+(`NoSplit` fails), the remaining readers keep their reservations. Counting only
+the first reader [breaks `Compatible`](tla/impl/RwTaskQueueShort.cfg).
+
+The [queue model](tla/impl/RwTaskQueue.tla) treats each locked update as atomic.
+Registration records acquisition, reservation records admission, and release can
+reserve successors in the same step. Enter callbacks start asynchronous work and
+return in one step. TLC checks [five calls including a speculative reader](tla/impl/RwTaskQueue.cfg)
+and [four including a speculative writer](tla/impl/RwTaskQueueTryWriter.cfg).
+`Reservations`, `Compatible`, `Policy` and `TryDecision` hold. With fair service
+of this finite workload, `Complete` holds. This checks selected paper obligations,
+without establishing full history refinement or C++ memory ordering.
+
+**Counterexample — Reader starvation (accepted).** Two writers can alternate forever while
+a queued reader waits. The [selection model](tla/impl/QueueSelection.tla) gives
+releases fair service. [`Transfers` holds](tla/impl/WriterPreferenceTransfers.cfg)
+but [`Served` fails](tla/impl/WriterPreferenceStarvation.cfg). This execution
+is ruled out by [exec.gates.general] ¶10.
+
+### Queue lock and deadlock
+
+**Model check — The queue lock model stays deadlock-free with three callers.**
+A caller can [sleep on the internal flag](tla/impl/SynchronizedValueWait.cfg)
+(`NoContention` fails). The owner can always clear the flag before invoking
+callbacks, without waiting for a gate holder to finish its work.
+[`OwnerCanRelease`, `Outside` and `ThreadSafety` hold](tla/impl/SynchronizedValue.cfg).
+
+The [lock model](tla/impl/SynchronizedValue.tla) separates clear from notification.
+An awakened caller can acquire the flag and eventually wake another sleeper.
+`Complete` assumes one bounded update per caller, fair service and returning callbacks.
+
+### Other results
+
+- Selecting [waiting readers first](tla/impl/RwTaskQueueReadersFirst.cfg) also passes
+  `Reservations`, `Compatible`, `Policy` and `Complete` for four calls. This is an alternative policy.
+- The [counter](tla/impl/RwTaskQueueCounter.tla) uses two exclusive increments and a
+  shared report. [`Correct`, `Reported` and `DrainOrder` hold](tla/impl/RwTaskQueueCounter.cfg).
+  Early release breaks [`Contained`](tla/impl/RwTaskQueueCounterEarly.cfg) and can lose
+  an update ([`Correct`](tla/impl/RwTaskQueueCounterLost.cfg)). Dropping the report's
+  exit breaks [`Delivered`](tla/impl/RwTaskQueueCounterDrop.cfg) and [`Reported`](tla/impl/RwTaskQueueCounterMissing.cfg).
+
+## `queue_drain` implementation
+
+**Counterexample — A callback can deadlock its own thread (accepted).** A callback releases
+the gate, defers its successor to the current drain, then calls `sync_wait` on
+work that needs that successor. The same thread must return from the callback
+to dispatch it. [`ThreadSafety` fails](tla/impl/QueueDrainWait.cfg).
+
+P4366 assumes that each work item eventually completes once it starts.
+[exec.gates.general] permits deferred delivery, so the callback cannot
+rely on its successor running before it returns. That dependency puts this
+client outside the paper's progress guarantee.
+
+[Suspending and returning control](tla/impl/QueueDrain.cfg) lets the drain continue.
+[Disabling dispatch](tla/impl/QueueDrainStall.cfg) breaks `Delivered` without a
+blocked thread (`ThreadSafety` holds).
+
+**Model check — The drain model delivers each callback once in the required order under fair service.**
+Enter callbacks run in list order before the corresponding exit. Deferred exits run in reverse order.
+Each callback can destroy its own node.
+TLC checks `Order`, `Unique`, `Lifetime` and, with fair service, `Delivered` for
+[two independent chains](tla/impl/QueueDrain.cfg), [nested gates](tla/impl/QueueDrainNested.cfg),
+[a pending sibling](tla/impl/QueueDrainBatch.cfg) and [an inline exit that reenters](tla/impl/QueueDrainInline.cfg).
+[Reading after destruction](tla/impl/QueueDrainLateRead.cfg) breaks `Lifetime`.
+[Exiting early](tla/impl/QueueDrainPremature.cfg) breaks `Order`.
+
+The [drain model](tla/impl/QueueDrain.tla) uses scripted releases with up to six nodes
+per thread. Both [counter clients](tla/impl/CounterClient.tla) track the same
+[drain frames](tla/impl/DrainFrames.tla) with at most one successor per release.
+Arbitrary recursion, pointer reuse and C++ object lifetimes remain outside these checks.
+
+## `serialized_access` implementation
+
+**Model check — The adaptor model prevents conflicting calls from overlapping
+on both gate types.** A failed try skips the function. Access lasts through
+the synchronous call or until the inner sender completes.
+[Releasing at launch](tla/impl/SerializedAccessEarly.cfg)
+lets a speculative reader overlap an unfinished writer (`NoOverlap` fails).
+
+The [adaptor model](tla/impl/SerializedAccess.tla) checks [two](tla/impl/SerializedAccessSerial.cfg) or
+[three calls](tla/impl/SerializedAccessSerialMixed.cfg) on the default serial gate,
+and three on the shared gate with
+[mixed access](tla/impl/SerializedAccess.cfg) or [exclusive access only](tla/impl/SerializedAccessExclusive.cfg).
+`BusySkips`, `Covered`, `NoOverlap` and `Order` hold across value, error, stopped
+and busy paths. `Done` assumes fair service and eventual inner completion.
+The model assumes the scope and sender contracts and excludes escaping references.
 
 [serial-proof]: lean/Gates/SerialGate.lean
 [shared-proof]: lean/Gates/SharedSerialGate.lean
