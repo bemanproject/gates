@@ -3,7 +3,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception -->
 
 The Lean and TLA+ checks run independently of the C++ build.
-See [what the checks establish](verification.md) for the properties and assumptions of each model.
+See [what the checks establish](../docs/formal-verification.md) for the properties and assumptions of each model.
 
 The paper models live directly in [tla/](tla/). Implementation models and
 their configurations live in [tla/impl/](tla/impl/). Both use the same

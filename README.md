@@ -31,7 +31,7 @@ Full runnable examples can be found in [`examples/`](examples/).
 
 ## Formal checks
 
-See [how to run the formal checks](formal/README.md) and [what they establish](formal/verification.md).
+See [how to run the formal checks](formal/README.md) and [what they establish](docs/formal-verification.md).
 
 ## Dependencies
 
