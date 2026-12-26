@@ -71,6 +71,6 @@ this directory or the workflow. Pull requests run the fast TLC tier. Pushes
 to main run all configurations. Manual runs can select either tier.
 
 Record each configuration in [expected.tsv](tla/expected.tsv) with its base
-name, module, expected outcome and tier, separated by tabs. Both initial
-configurations are fast. To include slow configurations locally, configure
+name, module, expected outcome and tier, separated by tabs. The current configurations
+are fast. To include slow configurations locally, configure
 with `-DTLA_TIER=all`.

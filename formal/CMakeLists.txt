@@ -27,6 +27,14 @@ file(
 configure_file(lean/lean-toolchain lean/lean-toolchain COPYONLY)
 configure_file(lean/lakefile.toml lean/lakefile.toml COPYONLY)
 configure_file(lean/Gates.lean lean/Gates.lean COPYONLY)
+foreach(
+    module
+    IN
+    ITEMS Composition Correctness Deadlock Dependencies GateClient GateProtocol GateTransitions Progress
+          SerialGate SharedSerialGate
+)
+    configure_file("lean/Gates/${module}.lean" "lean/Gates/${module}.lean" COPYONLY)
+endforeach()
 configure_file(lean/Report.lean lean/Report.lean COPYONLY)
 # Allow a TLC-only build without a Lean installation.
 find_program(LAKE_EXECUTABLE lake)

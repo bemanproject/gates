@@ -2,36 +2,372 @@
 
 <!-- SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception -->
 
-The checks cover two small models of [`serial_gate`](../include/beman/gates/serial_gate.hpp).
-Neither checks whether the C++ implementation matches the model.
-See [Running the checks](README.md#run-locally) for instructions.
+## General gates
 
-## Successful completion types
+### Deadlock freedom
 
-**Theorem.** `acquire()` and `try_acquire()` have the same set of successful completion signatures.
+#### Nonblocking gates and clients
 
-**Evidence.** The Lean model defines `try_acquire()` by adding a `busy_error`
-completion to the signatures of `acquire()`. For all type arguments in the model,
-Lean proves [`sameValueTypes`](lean/Gates.lean), which states that both operations
-permit exactly the same lists of `set_value` argument types.
+**Theorem.** If initially no thread is blocked and neither gate nor client steps introduce
+thread waits, the composition stays free of [C++ deadlock][deadlock]. Inline receivers count
+as client code. [Lean — `preservesNonBlocking` and `nonBlockingDeadlockFree`][deadlock-proofs]
 
-**Limitations.** The model supplies the completion signatures explicitly.
-It does not derive them from the C++ declarations or determine when the gate is busy.
+#### Clients that can block
 
-## Mutual exclusion
+In plain terms, if an application is deadlock-free, adding a gate keeps it deadlock-free
+provided the gate only restricts what the application can do and leaves each group of
+blocked threads at least one way out.
 
-**Invariant.** At most one work item may hold a serial gate at any given time.
+**Theorem — Preserving escape routes.** A gate preserves deadlock freedom if each gated
+execution maps to a permitted application execution, every blocked wait is accounted for,
+and **each group of blocked threads keeps at least one way out**. A way out lets one member
+unblock without anyone in the group first getting past their wait. The member and the way
+out can change. [Lean — `restrictionDeadlockFree`][deadlock-proofs]
 
-**Evidence.** TLC checks the [`MutualExclusion` invariant](tla/SerialGate.tla)
-for two clients that repeatedly acquire and release the gate. In the
-[standard configuration](tla/SerialGate.cfg), the only reachable sets of
-holders are `{}`, `{1}` and `{2}`.
+For a nonblocking gate, it also suffices to match blocked waits at client steps, keep gate
+steps invisible to the reference application and preserve every original way to unblock
+without adding required threads. [Lean — `preservesDeadlockFreedom`][deadlock-proofs]
 
-The [double admission configuration](tla/SerialGateDoubleAdmit.cfg) lets a
-second client enter while the first still holds the gate. The [test runner](tla/expected.tsv)
-requires TLC to report a violation of `MutualExclusion`. One counterexample
-is `{} -> {1} -> {1, 2}`.
+**Counterexample — All receivers return, yet the application deadlocks.** A driver starts B,
+queues a wait for Y, then releases A. B queues a signal for X. A separate thread waits for X
+before signaling Y. One FIFO worker executes both queued jobs outside receiver code.
 
-**Limitations.** The model treats admission and release as atomic operations.
-It omits the queue implementation, cancellation and receiver invocation.
-The check does not establish that a waiting client eventually enters.
+- **B posts synchronously.** The worker signals X before waiting for Y.
+  [`ThreadSafety` and `Finished` hold](tla/FifoReference.cfg).
+- **B posts after A releases.** The worker waits for Y before it can signal X.
+  [`AllReturned` holds](tla/FifoGated.cfg), yet [`SafeAfterReturn` fails](tla/FifoDeadlock.cfg).
+
+The [FIFO model][fifo] changes an ordering guarantee. If B could already post asynchronously,
+the reference application could have the same deadlock.
+
+#### Blocking inside a handoff
+
+**Theorem — Receiver independence.** A receiver cannot participate in a deadlock if each
+wait has a route whose dependencies recursively lead to runnable threads or require no
+threads. For system-wide freedom, each other wait needs one route depending only on such
+receivers or lower-ranked threads. This requires no eventual return or fairness.
+[Lean — `receiverIndependence`][deadlock-proofs]
+
+**Counterexample — A receiver never returns.** In the [handoff model][handoff], A signals X
+on exit delivery. C waits for X before signaling Y. B starts exit inside its enter callback
+and waits for Y in its exit receiver. If A hands off to B inline, A cannot signal X until
+B's enter callback returns.
+
+- **Inline handoff with blocking waits.** [`GateNeverBlocks` and `BothReleased` hold](tla/HandoffRelease.cfg),
+  yet [`ThreadSafety`](tla/HandoffInline.cfg) and [`Delivery`](tla/HandoffDelivery.cfg) fail.
+- **Three ways to break the cycle.** `ThreadSafety` and `ClientsFinish` hold with
+  [independent delivery](tla/HandoffIndependent.cfg), [B's exit deferred to another worker](tla/HandoffDeferred.cfg)
+  or [asynchronous waits](tla/HandoffAsync.cfg).
+
+A's exit completion is never invoked. This trace omits the eventual completion requirement
+of [exec.async.ops] and illustrates the limits of reservation progress alone.
+
+#### Reservation cycles
+
+**Theorem.** In any nonempty group of outstanding requests, some request can release
+without waiting for a prior release by a group member. This follows from eventual release ([exec.gates.general] ¶10).
+For finitely many successful requests, the [service assumptions](#progress) suffice.
+[Lean — `noReservationCycle` and `noReservationCycleOfFiniteService`][deadlock-proofs]
+
+#### Circular dependencies with and without blocking
+
+A holds a reservation until B finishes. B needs that reservation to run. Only A can release it.
+
+- **A suspends** and frees its thread. [Neither operation finishes](tla/DependencyAsync.cfg),
+  but no thread deadlocks.
+- **A blocks its thread.** [`ThreadSafety` fails](tla/DependencySyncBusy.cfg) even while
+  another thread continues to run.
+
+**Deadlock freedom alone does not guarantee application progress.** Both [`Dependencies` runs][tla-dependencies]
+deliberately allow A to violate the client's obligation to start its exit.
+
+### Safety
+
+**Theorem — Preservation of application safety.** A gate preserves any safety property proved for
+the application if every observable execution with the gate is permitted by the application model.
+This includes callback order and the effects of failed acquisitions.
+[Lean proof — `preservesSafety`][composition]
+
+**Theorem — Restricted concurrency.** A restriction on gate holders also holds for executing work
+if work stays within its reservation and the restriction holds for every subset of holders.
+The client must be safe in every permitted order.
+[Lean proof — `protectedWork` and `restrictedSafety`][composition]
+
+**Model check.** Two jobs increment a counter starting at zero. With one holder at a time,
+either order gives two. With two holders, both jobs can read zero and write one.
+[TLC counterexample — `Correct`](tla/ApplicationOverlap.cfg)
+
+**Invariant — Request conservation.** In every legal gate history, each successful request is
+waiting, holding a reservation or released. These categories are mutually exclusive.
+A failed request is never admitted or released.
+[Lean proof — `partition` and `failed`][protocol]
+
+**Invariant — Handoff ordering.** Until all selected successors are admitted, no other admission
+or release can intervene. Their enter callbacks return before the releasing operation delivers
+its exit completion. These results assume the common protocol rules.
+[Lean proof — `uninterrupted` and `exitOrder`][protocol]
+
+### Progress
+
+**Theorem — Finite handoff completion.** If each selected enter receiver is invoked and
+returns, there is a prefix by which all of them have returned. If the gate then delivers
+the releasing request's exit completion and its receiver returns, the entire handoff is
+finished. These assumptions concern only this batch and its releasing request.
+[Lean — `handoffCompletes`][deadlock-proofs]
+
+**Theorem — System-wide progress.** Whenever requests are outstanding, some request eventually
+releases its reservation, even with continuing arrivals. [Lean proof — `systemProgress`][progress]
+
+The proof has three assumptions.
+
+- If requests are waiting and nobody holds the gate, the gate eventually admits someone.
+- Admitted work eventually runs and starts its exit.
+- The gate eventually processes each release.
+
+**Theorem — Individual progress without fair selection.** Under the same assumptions, once successful
+acquisitions stop, every successful request eventually releases. Each release reduces the remaining
+count by one. Exit completion additionally requires eventual callback delivery.
+[Lean proof — `drains` and `individual`][progress]
+
+**Model check.** TLC checks [`Admission`, `ReleaseProgress` and `Delivery`][gate-protocol] for three
+single-use requests. Waiters can be chosen in any order. If enabled service can be postponed
+forever, [`Admission` can fail](tla/ProtocolStall.cfg).
+
+**Counterexample — Livelock.** Every job finishes and starts another. The scheduler keeps running
+work, but the application never reports an answer.
+[TLC counterexample — `Progress`](tla/DependencyRegenerate.cfg)
+
+### Correctness
+
+**Theorem — Eventual correct output.** Under the individual progress and delivery assumptions,
+a correct answer eventually appears if a successful request produces output after exit delivery
+and the application can only produce correct answers. [Lean proof — `correctness`][correctness]
+
+**Counterexample.** The gate can be empty while the final callback remains pending forever
+([`Delivery`](tla/ApplicationDelay.cfg)). Ignoring a failed try can also lose the answer
+([`Progress`](tla/ApplicationIgnore.cfg)). Queuing an ordinary request after failure restores
+[`Progress`](tla/ApplicationFallback.cfg) in the [`Application` model][application].
+
+### Other results
+
+- [Lean — `workOrder`][protocol] derives ordering between jobs given a synchronization edge.
+- [Lean — `noBlocking` and `ranked`][dependencies] exclude deadlock with no blocked threads
+  or when each wait has a route requiring only lower-ranked threads.
+- [Lean — `reflectDeadlock`][deadlock-proofs] transfers a deadlocked group to the reference
+  application when waits and ways to unblock are preserved.
+- [Lean — `outsideClosedGroup`][deadlock-proofs] excludes a thread with an independent route
+  from any closed group of blocked threads.
+- [Lean — `routesPreserveEscapes`][deadlock-proofs] derives group escape preservation from
+  wait inclusion and preservation of every route.
+- [TLC — `EmptyAtDeadlock`][handoff] checks that any deadlock in this example follows both releases.
+- [Lean — `noOperationCycle`][dependencies] excludes operation cycles when each dependency strictly decreases rank.
+- [Lean — `reachesGoal`][progress] proves that a goal is eventually reached if a well-founded measure
+  eventually decreases whenever the goal remains unmet.
+- [TLC — `UniqueAdmission`, `ReleaseOrder`, `HandoffOrder` and `ExitOrder`][gate-protocol] detect duplicate
+  admission, premature release, interrupted handoff and early exit delivery, respectively.
+- TLC counterexamples to [`NoBatch`, `NoIntervention` and `NoNestedExit`][gate-protocol] show that
+  a two-request handoff, acquisition during handoff and exit inside an enter callback are reachable.
+- [TLC — `ThreadSafety` and `Progress`](tla/DependencyAlternative.cfg) hold when an independent
+  completion can break the wait. TLC's [`CHECK_DEADLOCK` option](tla/DependencyTerminal.cfg) flags
+  successful termination because no next step exists, even though `ThreadSafety` holds.
+
+## Serial gate
+
+**Theorem — Mutual exclusion.** At most one request holds the gate or has been promised
+admission. Protected work cannot overlap if clients stay within their reservations.
+[Lean — `mutualExclusion` and `nonOverlap`][serial-proof]
+[TLC — `MutualExclusion`](tla/SerialGate.cfg) fails when [double admission is enabled](tla/SerialGateDoubleAdmit.cfg).
+
+**Theorem — A try cannot steal a handoff.** The gate decides at acquisition. Even after
+the previous holder releases, a selected waiter keeps the gate nonempty until admitted.
+[Lean — `acquisition`, `gap` and `gapWitness`][serial-proof]
+[TLC witness — `NoGapTry`](tla/SerialGateGapTry.cfg)
+
+- **Empty gate.** Both [`acquire()`](tla/SerialGateFreeOrdinary.cfg) and
+  [`try_acquire()`](tla/SerialGateFreeTry.cfg) get immediate admission.
+- **Nonempty gate.** [`acquire()` waits for admission](tla/SerialGateBusyOrdinary.cfg).
+  [`try_acquire()` delivers `busy_error`](tla/SerialGateBusyTry.cfg).
+
+A release selects exactly one waiter if any exist. [Lean — `successor`][serial-proof]
+TLC can select [request 2](tla/SerialGateSecond.cfg) or [request 3](tla/SerialGateThird.cfg)
+from the same pair. FIFO order is optional.
+
+### Synchronization
+
+The selected successor is the next admission. The synchronization edge in
+[exec.gates.general] ¶14 therefore orders successive owners' work.
+[Lean — `nextAdmission` and `handoffOrder`][serial-proof]
+[TLC — `Ordered`](tla/SerialOrder.cfg)
+
+### Progress and deadlock
+
+**Theorem — Finite submissions drain.** A busy gate has a holder or owes an admission.
+Assume promised admissions run, enter callbacks run and return, clients start exit, and
+releases and ready exit completions execute. Every successful request then completes
+without fair waiter selection. [Lean — `invariant`, `service`, `exitDelivery` and `completes`][transition-proof]
+
+**Counterexample — Starvation under continuous arrivals.** TLC checks the selection
+rule alone, without assuming eventual admission. Each release selects a waiter, yet
+[one request waits forever](tla/SerialStarvation.cfg) (`WriterAdmitted` fails).
+[exec.gates.general] ¶10 rules out starvation by requiring eventual admission for every successful acquisition.
+
+**Design guarantee — A queued acquisition frees the caller.** With fair scheduling,
+`start` registers the ordinary request and returns even if the current holder never
+releases. The request remains queued. [Lean — `register`, `canRegister` and `startReturns`][transition-proof]
+TLC checks [a queued acquisition](tla/SerialStartReturns.cfg).
+
+The model makes return an unconditional step after registration. [exec.gates.general] ¶9.2
+orders the acquisition steps, and [exec.gates.serial] ¶6.1.3 gives the contended
+after-acquire step no effects. Neither explicitly states this return guarantee.
+The test freezes the holder through return, setting aside ¶10's eventual release.
+[Parking the caller](tla/SerialStartParking.cfg) [breaks `ReturnsWhileHeld`](tla/SerialStartWaits.cfg)
+even though [`BothFinish` holds](tla/SerialStartFinish.cfg) when the holder releases independently.
+The check isolates the call from receiver code and makes no lock-freedom claim.
+
+**Nested acquisition.** Holding a reservation while requesting the same gate again or
+acquiring two gates in opposite orders can violate the client's eventual-exit obligation.
+
+- On the same gate, [suspension stalls the operation](tla/NestedSelfStall.cfg) and
+  [blocking deadlocks the thread](tla/NestedSelfSync.cfg).
+- With opposite gate orders, [suspension stalls both clients](tla/NestedOppositeStall.cfg)
+  and [blocking deadlocks both threads](tla/NestedOppositeSync.cfg).
+
+[Ordered acquisition](tla/NestedOrdered.cfg)
+finishes in the finite example. [Lean — `orderedNesting`][gate-client] rules out acquisition
+cycles under strict gate ordering. It leaves callback and scheduler dependencies open.
+
+**Counterexample — Retry livelock.** Both clients can [get busy errors](tla/NestedRetryBusy.cfg),
+[release every reservation](tla/NestedRetry.cfg) and [never finish](tla/NestedRetryStall.cfg).
+
+### Application correctness
+
+**Theorem — Two exclusive increments produce two.** Either order works if both increments
+stay inside their reservations and reads see the preceding writes. Eventual reporting also
+needs finite service, exit delivery and a continuation that submits the final ordinary request.
+[Lean — `correctAnswer` and `eventuallyTwo`][gate-client]
+
+TLC checks [`Correct` and `Reported`](tla/CounterSerial.cfg) with atomic reads and writes.
+[Early reporting](tla/CounterEarly.cfg) can give a wrong answer even with mutual exclusion.
+
+### Other results
+
+- [Lean — `decision`, `failedTry` and `destruction`][transition-proof] cover eligibility, unchanged
+  reservations on failure and termination with outstanding work. Compare [pending admission](tla/SerialGatePendingAdmission.cfg)
+  and [pending exit delivery](tla/SerialGatePendingExit.cfg).
+- [Lean — `validInitial`, `preserve`, `uniqueEvents`, `protectedJobs` and `batchDelivery`][transition-proof]
+  cover construction, transition invariants, event uniqueness, work containment and batch service.
+- [Lean — `batchReturns`][deadlock-proofs] combines individual callback returns into a finite bound.
+- [Lean — `conflictsSeparate` and `orderedWork`][gate-client] separate reservation order from
+  happens-before, which needs a synchronization path.
+- [Lean — `exitValueTypes` and `scopeSignatures`][serial-proof] check each operation's
+  exit sender type independently. The types may coincide or differ. Only `try_acquire()`
+  permits `busy_error`. Enter and exit environments may differ.
+- TLC checks [`Snapshot`, `Successor` and `FailedTry`](tla/SerialGate.cfg) with three requests.
+- TLC witnesses for [`NotFirstOne`](tla/CounterOne.cfg) and [`NotFirstTwo`](tla/CounterTwo.cfg)
+  cover both increment orders.
+- `ThreadSafety` holds with asynchronous [self-acquisition](tla/NestedSelf.cfg)
+  and [opposite gate orders](tla/NestedOpposite.cfg).
+
+## Shared serial gate
+
+**Theorem — Readers can overlap. Writers exclude everyone else.** This includes promises
+made before admission. With only exclusive requests, both gates permit the same histories.
+[Lean — `exclusion`, `readerOverlap` and `exclusiveOnly`][shared-proof]
+[TLC witness — `NoOverlap`](tla/SharedOverlap.cfg)
+
+**Rules inferred from P4367.** A policy can let new readers join readers. Selected waiters must fit
+alongside all existing commitments. When the last holder leaves with waiters and no
+promises, the gate must select someone. TLC checks `Exclusion`, `Reservations` and `Settles` under [writer preference](tla/SharedWriters.cfg)
+and [reader preference](tla/SharedReaders.cfg) with two readers and two writers.
+Both [reader](tla/SharedReaderTry.cfg) and [writer](tla/SharedWriterTry.cfg) tries can occur
+during a two-reader handoff. The reader-try run uses three readers and one writer.
+
+### Synchronization
+
+**Open wording question — How does a later reader see the previous writer's effects?**
+The [ordering model][order-model] tracks paths from each release to the next admission
+([exec.gates.general] ¶14), plus admission through work to release. It assumes no extra
+ordering from callback threads. A missing path identifies a question about those edges
+alone, not a demonstrated data race.
+
+- **Next admission only.** [`BatchOrdered` fails](tla/SharedOrder.cfg) for the
+  second reader. In the other direction, [`WritersSeeReaders` holds](tla/SharedFanIn.cfg)
+  when both readers precede the writer.
+- **Synchronizing with every selected successor** still misses a reader that joins later.
+  [`Ordered` fails](tla/SharedBatchEdges.cfg).
+- **Synchronizing each admission with every earlier conflicting release** suffices in
+  the model. [`Ordered` holds](tla/SharedAllEdges.cfg) under this extra assumption.
+
+### Progress and deadlock
+
+**Theorem — Finite submissions drain.** A busy gate has a holder or owes an admission.
+Assume promised admissions run, enter callbacks run and return, clients start exit, and
+releases and ready exit completions execute. Every successful request then completes
+without fair waiter selection. [Lean — `invariant`, `service`, `exitDelivery` and `completes`][transition-proof]
+
+**Counterexample — Writer starvation under continuous arrivals.** Without assuming
+eventual admission, TLC finds that new readers can keep joining while
+[a writer waits forever](tla/SharedStarvation.cfg) (`WriterAdmitted` fails).
+[exec.gates.general] ¶10 rules out starvation by requiring eventual admission for every successful acquisition.
+
+**Design guarantee — A queued acquisition frees the caller.** With fair scheduling,
+`start` registers the ordinary request and returns even if the current holder never
+releases. The request remains queued. [Lean — `register`, `canRegister` and `startReturns`][transition-proof]
+TLC checks both [a writer behind a reader](tla/SharedStartReturns.cfg)
+and [a reader behind a writer](tla/SharedReaderStartReturns.cfg).
+
+The shared model adopts the same unconditional return step as the serial model.
+This is a design assumption independent of reader or writer preference.
+The test freezes the holder through return, setting aside ¶10's eventual release.
+[Parking the caller](tla/SharedStartParking.cfg) [breaks `ReturnsWhileHeld`](tla/SharedStartWaits.cfg)
+even though [`BothFinish` holds](tla/SharedStartFinish.cfg) when the holder releases independently.
+The check isolates the call from receiver code and makes no lock-freedom claim.
+
+**Nested acquisition.** Requesting exclusive access while retaining shared access can
+[stall a suspended client](tla/NestedUpgradeStall.cfg) or [deadlock a blocked thread](tla/NestedUpgradeSync.cfg).
+Both cases can violate the client's eventual-exit obligation. For exclusive-only nesting
+and retries, see [Serial gate](#serial-gate).
+
+### Application correctness
+
+**Theorem — Two exclusive increments produce two.** Either order works if both increments
+stay inside their reservations and reads see the preceding writes. Eventual reporting also
+needs finite service, exit delivery and a continuation that submits the final ordinary request.
+[Lean — `correctAnswer` and `eventuallyTwo`][gate-client]
+
+TLC checks [`Correct` and `Reported`](tla/CounterShared.cfg) with atomic reads and writes.
+[Concurrent final readers](tla/CounterConcurrent.cfg) see two. [Shared increments](tla/CounterLost.cfg)
+can lose an update.
+
+### Other results
+
+- [Lean — `scopeSignatures`][shared-proof] covers all four acquisition functions with
+  independent environments and exit types. Only speculative calls permit `busy_error`.
+- [Lean — `decision`, `failedTry` and `destruction`][transition-proof] apply to both access modes.
+- [Lean — `validInitial`, `preserve`, `uniqueEvents`, `protectedJobs` and `batchDelivery`][transition-proof]
+  cover construction, transition invariants, event uniqueness, work containment and batch service.
+- [Lean — `batchReturns`][deadlock-proofs] combines individual callback returns into a finite bound.
+- [Lean — `conflictsSeparate` and `orderedWork`][gate-client] separate reservation order from
+  happens-before, which needs a synchronization path.
+- [`NoReaderBatch`](tla/SharedReaderBatch.cfg) and [`NoFanIn`](tla/SharedFanInWitness.cfg)
+  exercise both directions of a reader/writer handoff.
+- [`ThreadSafety`](tla/NestedGates.tla) holds for an [asynchronous upgrade](tla/NestedUpgrade.cfg).
+
+[serial-proof]: lean/Gates/SerialGate.lean
+[shared-proof]: lean/Gates/SharedSerialGate.lean
+[transition-proof]: lean/Gates/GateTransitions.lean
+[gate-client]: lean/Gates/GateClient.lean
+[order-model]: tla/GateOrder.tla
+[composition]: lean/Gates/Composition.lean
+[correctness]: lean/Gates/Correctness.lean
+[deadlock-proofs]: lean/Gates/Deadlock.lean
+[handoff]: tla/Handoff.tla
+[fifo]: tla/Fifo.tla
+[exec.async.ops]: https://eel.is/c++draft/exec.async.ops#8
+[dependencies]: lean/Gates/Dependencies.lean
+[progress]: lean/Gates/Progress.lean
+[protocol]: lean/Gates/GateProtocol.lean
+[gate-protocol]: tla/GateProtocol.tla
+[application]: tla/Application.tla
+[tla-dependencies]: tla/Dependencies.tla
+[deadlock]: https://eel.is/c++draft/defns.deadlock
