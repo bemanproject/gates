@@ -353,6 +353,86 @@ can lose an update.
   exercise both directions of a reader/writer handoff.
 - [`ThreadSafety`](tla/NestedGates.tla) holds for an [asynchronous upgrade](tla/NestedUpgrade.cfg).
 
+## `serial_gate` implementation
+
+### A queued request can be bypassed
+
+**Counterexample — A try succeeds while an ordinary request is outstanding.**
+[The queue](../include/beman/gates/detail/task_queue.hpp#L48) publishes a node before
+incrementing `count_`. The thread that increments from zero pops the newest node,
+which may belong to a different caller.
+
+1. A publishes its node, increments the count from zero to one and pauses before popping.
+2. B publishes above A and pauses before incrementing.
+3. A's thread pops B and runs B's enter callback, which saves B's exit sender.
+   A's `start` returns with A still on the list.
+4. A's thread starts B's exit. [Release](../include/beman/gates/detail/task_queue.hpp#L78)
+   decrements the count to zero and selects nobody. The [drain](../include/beman/gates/detail/scope_over_queue.hpp#L43)
+   delivers B's exit completion inline.
+5. On that same thread, C's [try](../include/beman/gates/detail/task_queue.hpp#L65)
+   succeeds before A runs. B's publishing thread is still paused.
+
+At step 4, A is the only waiter. [exec.gates.serial] ¶3.2 requires selecting A, and
+[exec.gates.general] ¶9.4.3 requires A's enter callback to return before B's exit
+completion. At step 5, A has acquired and has never released, so [exec.gates.serial] ¶7.1.2 requires
+`busy_error`. Neither conclusion depends on FIFO ordering.
+
+TLC finds the [two-call handoff failure](tla/impl/TaskQueueHistoryPair.cfg) and
+[successful try](tla/impl/TaskQueueSnapshot.cfg) without injected faults. An instrumented
+replay of the C++ queue reproduced the sequence. Resuming B eventually dispatched A.
+
+To inspect the two-call trace after the [standard build](README.md#run-locally),
+run TLC directly. The test runner counts this expected violation as a passing test.
+
+```sh
+cd build/formal/tla
+java -cp "${TLA2TOOLS_JAR:-.tools/tla2tools.jar}" tlc2.TLC -workers 1 -noGenerateSpecTE \
+  -config TaskQueueHistoryPair.cfg TaskQueueHistory.tla
+```
+
+Look for `finished = {1}` while `stack = <<1>>`. When request 2 delivers exit,
+`candidates = {}` means no modeled paper history remains.
+
+### Matching the paper
+
+The implementation matches the paper.
+
+The [history checker](tla/impl/TaskQueueHistory.tla) keeps possible serial histories after
+each step. It allows ordinary acquisition anywhere between starting and returning,
+folds admission into its promise, and treats the try's compare-exchange as its decision.
+It checks observed callback order without requiring a particular callback thread.
+
+- [`Explainable` holds for one ordinary call](tla/impl/TaskQueueHistorySingle.cfg) and
+  [one ordinary call racing a try](tla/impl/TaskQueueHistoryTry.cfg).
+- [`Explainable` also fails with two ordinary calls and a try](tla/impl/TaskQueueHistoryMixed.cfg).
+  A failed try can establish that A acquired first, yet a later B runs first.
+
+### Queue invariants and progress
+
+**Model check.** With [three ordinary calls](tla/impl/TaskQueue.cfg), [one try](tla/impl/TaskQueueMixed.cfg)
+or [two tries](tla/impl/TaskQueueTries.cfg), every required pop has a node, only one request
+holds access at a time, and all calls finish under fair service. The count plus the number
+of pending increments equals the list length plus the number of holders. This explains
+why the accounting checks pass even in the counterexample.
+
+The [queue model](tla/impl/TaskQueue.tla) uses sequentially consistent interleavings, distinct
+single-use nodes and weak fairness of the finite workload. Publishers resume, atomic
+operations make progress, callbacks return and clients eventually release. It abstracts
+[callback draining](../include/beman/gates/detail/scope_over_queue.hpp#L43) at invocation
+and return. It does not check weak memory, address reuse, destruction or thread-local deferral.
+
+### Other results
+
+- [`NoEarlyPop`](tla/impl/TaskQueueEarlyPop.cfg) witnesses dispatch before the publisher increments.
+  Deliberately [losing a node](tla/impl/TaskQueueLost.cfg) breaks `Conservation`. [Retaining a
+  popped node](tla/impl/TaskQueueDuplicate.cfg) breaks `UniquePop`.
+- [Suspending a publisher indefinitely](tla/impl/TaskQueuePause.cfg) or [disabling dispatch](tla/impl/TaskQueueStall.cfg)
+  breaks `Complete`.
+- The [counter client](tla/impl/TaskQueueCounter.tla) [reports two](tla/impl/TaskQueueCounter.cfg).
+  Injecting early release breaks [`Contained`](tla/impl/TaskQueueCounterEarly.cfg) and can lose
+  an update ([`Correct`](tla/impl/TaskQueueCounterLost.cfg)). Suppressing the final exit callback
+  breaks [`Delivered`](tla/impl/TaskQueueCounterDrop.cfg) and [`Reported`](tla/impl/TaskQueueCounterMissing.cfg).
+
 [serial-proof]: lean/Gates/SerialGate.lean
 [shared-proof]: lean/Gates/SharedSerialGate.lean
 [transition-proof]: lean/Gates/GateTransitions.lean

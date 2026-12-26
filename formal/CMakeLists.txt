@@ -71,9 +71,17 @@ file(
     RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
     tla/*.cfg
     tla/*.tla
+    tla/impl/*.cfg
+    tla/impl/*.tla
 )
+set(staged_models "")
 foreach(model IN LISTS models)
-    configure_file("${model}" "${model}" COPYONLY)
+    get_filename_component(filename "${model}" NAME)
+    if(filename IN_LIST staged_models)
+        message(FATAL_ERROR "Duplicate TLA+ filename: ${filename}")
+    endif()
+    list(APPEND staged_models "${filename}")
+    configure_file("${model}" "tla/${filename}" COPYONLY)
 endforeach()
 
 set(TLA_TIER fast CACHE STRING "TLC configurations to run (fast or all)")

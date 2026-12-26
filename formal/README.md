@@ -5,6 +5,11 @@
 The Lean and TLA+ checks run independently of the C++ build.
 See [what the checks establish](verification.md) for the properties and assumptions of each model.
 
+The paper models live directly in [tla/](tla/). Implementation models and
+their configurations live in [tla/impl/](tla/impl/). Both use the same
+[manifest](tla/expected.tsv). Keep filenames unique across both directories
+because CMake copies all models into one directory for the runner.
+
 ## Run locally
 
 On Linux or macOS, use CMake 3.30 or later and Git with sparse checkout
