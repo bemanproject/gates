@@ -30,10 +30,23 @@ configure_file(lean/Gates.lean lean/Gates.lean COPYONLY)
 foreach(
     module
     IN
-    ITEMS Composition Correctness Deadlock Dependencies GateClient GateProtocol GateTransitions Progress
-          SerialGate SharedSerialGate
+    ITEMS
+        Composition
+        Correctness
+        Deadlock
+        Dependencies
+        GateClient
+        GateProtocol
+        GateTransitions
+        Progress
+        SerialGate
+        SharedSerialGate
 )
-    configure_file("lean/Gates/${module}.lean" "lean/Gates/${module}.lean" COPYONLY)
+    configure_file(
+        "lean/Gates/${module}.lean"
+        "lean/Gates/${module}.lean"
+        COPYONLY
+    )
 endforeach()
 configure_file(lean/Report.lean lean/Report.lean COPYONLY)
 # Allow a TLC-only build without a Lean installation.
