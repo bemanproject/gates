@@ -182,4 +182,3 @@ NoEarlyPop == (published \ counted) \cap admitted = {}
 Known == (finished \ failed) \ released
 TrySnapshot == [][(admitted' \ admitted) \cap TryIds # {} => Known = {}]_queue
 =============================================================================
-
