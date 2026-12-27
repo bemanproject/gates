@@ -87,8 +87,8 @@ theorem ownerCanRelease (i : T) (ts ss ns cs : List T) :
 
 /-- No thread executes a user callback while holding this lock. -/
 theorem outside (v : Valid s) (i : T) (cb : i ∈ s.callbacks) : i ∉ s.owner := by
-  have nd := v.1
-  simp [live, List.nodup_append] at nd
+  have nodup := v.1
+  simp [live, List.nodup_append] at nodup
   grind
 
 /-- Internal waits have a route through an owner, a notifier or a runnable
@@ -104,9 +104,9 @@ theorem deadlockFree (v : Valid s) : ¬ CppDeadlock (waits s) := by
   change i ∈ s.sleep at blocked
   refine ⟨(· ∈ routes s), ⟨rfl, v.2.2 (by intro eq; simp [eq] at blocked)⟩, ?_⟩
   intro j mem
-  have nd := v.1
+  have nodup := v.1
   have free : j ∉ s.sleep := by
-    simp [live, routes, List.nodup_append] at nd mem
+    simp [live, routes, List.nodup_append] at nodup mem
     grind
   simp [free, blocked]
 
@@ -162,8 +162,8 @@ theorem combined {C : Type} (v : Valid s) (external : Waits T C)
     | some x => exact free i mem x blocked
     | none =>
       change i ∈ s.sleep at blocked
-      have nd := v.1
-      simp [live, routes, List.nodup_append] at nd mem
+      have nodup := v.1
+      simp [live, routes, List.nodup_append] at nodup mem
       grind
   apply safe
   refine ⟨group, someMember, ?_⟩

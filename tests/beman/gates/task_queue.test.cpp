@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <barrier>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -624,17 +623,23 @@ TEST(TaskQueueTest, ReleaseDetachesReturnedWaiter) {
 TEST(TaskQueueTest, RacingIdleAcquisitionsStartOnlyTheirOwnTaskInline) {
 
     // Arrange
-    constexpr int   rounds = 1000;
-    task_queue      sut;
-    std::barrier    phase{2};
+    constexpr int rounds = 1000;
+    task_queue    sut;
+    // TSan can miss synchronization inside an uninstrumented libc++ std::barrier.
+    std::atomic<int> first_phase{0}, second_phase{0};
+    auto             rendezvous = [](std::atomic<int>& mine, const std::atomic<int>& other, int phase) {
+        mine.store(phase, std::memory_order_release);
+        while (other.load(std::memory_order_acquire) < phase)
+            std::this_thread::yield();
+    };
     std::thread::id first_caller, second_caller;
     test_task       first{[&](test_task*) noexcept { first_caller = std::this_thread::get_id(); }};
     test_task       second{[&](test_task*) noexcept { second_caller = std::this_thread::get_id(); }};
     std::thread     producer{[&] {
         for (int i = 0; i != rounds; ++i) {
-            phase.arrive_and_wait();
+            rendezvous(second_phase, first_phase, 2 * i + 1);
             sut.enqueue(&second);
-            phase.arrive_and_wait();
+            rendezvous(second_phase, first_phase, 2 * i + 2);
         }
     }};
 
@@ -642,9 +647,9 @@ TEST(TaskQueueTest, RacingIdleAcquisitionsStartOnlyTheirOwnTaskInline) {
         first_caller = second_caller = {};
 
         // Act
-        phase.arrive_and_wait();
+        rendezvous(first_phase, second_phase, 2 * i + 1);
         sut.enqueue(&first);
-        phase.arrive_and_wait();
+        rendezvous(first_phase, second_phase, 2 * i + 2);
         const auto first_inline  = first_caller;
         const auto second_inline = second_caller;
         run_next_task(sut);

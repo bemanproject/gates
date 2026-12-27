@@ -70,10 +70,10 @@ theorem commit (a : Aligned run h) (n : Nat) (ne : run.events n ≠ []) :
   exact (simulate (represents run init n) (run.step n)).2.resolve_left (fun x => ne x.1)
 
 private theorem pairSteps {q r : List Id} {e f : Event Id}
-    (nd : q.Nodup) (act : Commit spec q [e,f] r) :
+    (nodup : q.Nodup) (act : Commit spec q [e,f] r) :
     Step (SerialGate.calls spec) (fun _ => False) (project q) e (middle spec (project q) e) ∧
     Step (SerialGate.calls spec) (fun _ => False) (middle spec (project q) e) f (project r) := by
-  have path := commitRefines nd act
+  have path := commitRefines nodup act
   cases path with
   | cons first rest =>
     cases rest with
