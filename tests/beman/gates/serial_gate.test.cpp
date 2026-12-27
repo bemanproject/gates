@@ -4,28 +4,47 @@
 #include <beman/execution/execution.hpp>
 
 #include "completion_call_depth.hpp"
+#include "gate_signatures.hpp"
 
 #include <gtest/gtest.h>
 #include <thread>
 #include <atomic>
 #include <chrono>
+#include <concepts>
 #include <future>
 #include <semaphore>
+#include <type_traits>
 #include <utility>
 
 namespace ex = beman::execution;
 using namespace beman::gates;
+using beman::gates::tests::acquisition;
+using beman::gates::tests::check_signatures;
 using beman::gates::tests::completion_call_depth;
 using beman::gates::tests::measure_completion_call_depth;
 
 TEST(SerialGateTest, SerialGateAcquireReturnsAScope) {
     using t = decltype(serial_gate{}.acquire());
     static_assert(ex::enter_scope_sender_in<t>, "serial_gate::acquire() should return a scope sender");
+    check_signatures<t, acquisition::ordinary>();
 }
 
 TEST(SerialGateTest, SerialGateTryAcquireReturnsAScope) {
     using t = decltype(serial_gate{}.try_acquire());
     static_assert(ex::enter_scope_sender_in<t>, "serial_gate::try_acquire() should return a scope sender");
+    check_signatures<t, acquisition::speculative>();
+}
+
+TEST(SerialGateTest, ConstructionDestructionAndAcquisitionAreNothrow) {
+    static_assert(std::is_nothrow_default_constructible_v<serial_gate>);
+    static_assert(std::is_nothrow_destructible_v<serial_gate>);
+    static_assert(noexcept(std::declval<serial_gate&>().acquire()));
+    static_assert(noexcept(std::declval<serial_gate&>().try_acquire()));
+}
+
+TEST(SerialGateTest, IsNonCopyableAndNonMovable) {
+    static_assert(!std::copy_constructible<serial_gate>);
+    static_assert(!std::move_constructible<serial_gate>);
 }
 
 TEST(SerialGateTest, SerialGateCanExecuteWorkWithinItsScope) {
