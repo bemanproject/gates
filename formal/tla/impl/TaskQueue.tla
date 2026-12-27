@@ -2,7 +2,7 @@
 \* SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 EXTENDS Naturals, Sequences, FiniteSets
 
-\* One serial_gate. Each id denotes a distinct node used once, by one caller.
+\* Original split head/count queue, retained as a negative control. Each id denotes a distinct node used once, by one caller.
 \* TryIds bypass the intrusive list. Fault selects a diagnostic mutation.
 CONSTANTS N, TryIds, Fault
 Ids == 1..N

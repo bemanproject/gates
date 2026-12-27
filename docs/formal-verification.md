@@ -359,80 +359,46 @@ can lose an update.
 
 ## `serial_gate` implementation
 
-### A queued request can be bypassed
+### Admission and handoff
 
-**Counterexample — A try succeeds while an ordinary request is outstanding.**
-[The queue](../include/beman/gates/detail/task_queue.hpp#L48) publishes a node before
-incrementing `count_`. The thread that increments from zero pops the newest node,
-which may belong to a different caller.
+**Model check — A try cannot bypass a reserved waiter.** When a holder
+releases with waiters, the [queue model](../formal/tla/impl/AtomicTaskQueue.tla)
+reserves one of them immediately. A try that [races the waiter's enter callback](../formal/tla/impl/AtomicTaskQueueHandoffTry.cfg)
+reports `busy_error`, even if the waiting list is now empty.
+[`TrySnapshot` and `TryDecision` hold](../formal/tla/impl/AtomicTaskQueueMixed.cfg).
 
-1. A publishes its node, increments the count from zero to one and pauses before popping.
-2. B publishes above A and pauses before incrementing.
-3. A's thread pops B and runs B's enter callback, which saves B's exit sender.
-   A's `start` returns with A still on the list.
-4. A's thread starts B's exit. [Release](../include/beman/gates/detail/task_queue.hpp#L78)
-   decrements the count to zero and selects nobody. The [drain](../include/beman/gates/detail/scope_over_queue.hpp#L43)
-   delivers B's exit completion inline.
-5. On that same thread, C's [try](../include/beman/gates/detail/task_queue.hpp#L65)
-   succeeds before A runs. B's publishing thread is still paused.
+**Model check — The observed callback order is consistent with the paper.**
+The [history checker](../formal/tla/impl/SerialHistory.tla) finds a permitted
+ordering of acquisitions, admissions and releases for every prefix with
+[two ordinary calls](../formal/tla/impl/AtomicTaskQueueHistoryPair.cfg) or
+[two ordinary calls and a try](../formal/tla/impl/AtomicTaskQueueHistoryMixed.cfg)
+(`Explainable`). It checks callback order without prescribing a callback thread.
 
-At step 4, A is the only waiter. [exec.gates.serial] ¶3.2 requires selecting A, and
-[exec.gates.general] ¶9.4.3 requires A's enter callback to return before B's exit
-completion. At step 5, A has acquired and has never released, so [exec.gates.serial] ¶7.1.2 requires
-`busy_error`. Neither conclusion depends on FIFO ordering.
+The model assumes sequential consistency and distinct, single-use nodes.
+TLC checks [three ordinary calls](../formal/tla/impl/AtomicTaskQueue.cfg)
+and variants with [one try](../formal/tla/impl/AtomicTaskQueueMixed.cfg)
+or [two tries](../formal/tla/impl/AtomicTaskQueueTries.cfg).
+`Conservation`, `Exclusive`, `UniqueAdmission`, `DirectAdmission`, `Handoff`
+and `CallbackOrder` hold.
 
-TLC finds the [two-call handoff failure](../formal/tla/impl/TaskQueueHistoryPair.cfg) and
-[successful try](../formal/tla/impl/TaskQueueSnapshot.cfg) without injected faults. An instrumented
-replay of the C++ queue reproduced the sequence. Resuming B eventually dispatched A.
+### Address reuse
 
-To inspect the two-call trace after the [standard build](../formal/README.md#run-locally),
-run TLC directly. The test runner counts this expected violation as a passing test.
+**Model check — ABA does not corrupt the waiting list.** A producer can
+observe the same head address twice, even though it now belongs to a different
+waiter. TLC [reaches this ABA scenario](../formal/tla/impl/AtomicTaskQueueABA.cfg)
+(`NoRecycledPush` fails). With four requests at three addresses, the waiting
+list remains intact ([`Chain` and `StablePop` hold](../formal/tla/impl/AtomicTaskQueueReuse.cfg)).
 
-```sh
-cd build/formal/tla
-java -cp "${TLA2TOOLS_JAR:-.tools/tla2tools.jar}" tlc2.TLC -workers 1 -noGenerateSpecTE \
-  -config TaskQueueHistoryPair.cfg TaskQueueHistory.tla
-```
+The [model](../formal/tla/impl/AtomicTaskQueueReuse.tla) checks address reuse at the
+algorithm level. It does not establish the validity of stale pointer operations
+under the C++ memory model.
 
-Look for `finished = {1}` while `stack = <<1>>`. When request 2 delivers exit,
-`candidates = {}` means no modeled paper history remains.
+### Progress
 
-### Matching the paper
-
-**The serial queue model permits a handoff the paper forbids.** With
-[two ordinary calls](../formal/tla/impl/TaskQueueHistoryPair.cfg), B can deliver its exit
-before A's enter callback runs. No ordering allowed by the paper explains that
-trace (`Explainable` fails).
-
-TLC compares the queue model with the paper's rules. The C++ replay above
-confirms this particular trace. It doesn't establish that the model captures
-every behavior of the C++ implementation.
-
-The [history checker](../formal/tla/impl/TaskQueueHistory.tla) keeps possible serial histories after
-each step. It allows ordinary acquisition anywhere between starting and returning,
-folds admission into its promise, and treats the try's compare-exchange as its decision.
-It checks observed callback order without requiring a particular callback thread.
-
-- [`Explainable` holds for one ordinary call](../formal/tla/impl/TaskQueueHistorySingle.cfg) and
-  [one ordinary call racing a try](../formal/tla/impl/TaskQueueHistoryTry.cfg).
-- [`Explainable` also fails with two ordinary calls and a try](../formal/tla/impl/TaskQueueHistoryMixed.cfg).
-  A failed try can establish that A acquired first, yet a later B runs first.
-
-### Queue invariants and progress
-
-**Model check — The serial queue model preserves exclusive access.** Every
-required pop has a node, and all calls finish under fair service. TLC checked
-[three ordinary calls](../formal/tla/impl/TaskQueue.cfg) and variants with
-[one try](../formal/tla/impl/TaskQueueMixed.cfg) or [two tries](../formal/tla/impl/TaskQueueTries.cfg).
-These properties still hold in the handoff counterexample above.
-
-The count plus the number of pending increments equals the list length plus the number of holders.
-
-The [queue model](../formal/tla/impl/TaskQueue.tla) uses sequentially consistent interleavings, distinct
-single-use nodes and weak fairness of the finite workload. Publishers resume, atomic
-operations make progress, callbacks return and clients eventually release. It abstracts
-[callback draining](../include/beman/gates/detail/scope_over_queue.hpp#L43) at invocation
-and return. It does not check weak memory, address reuse, destruction or thread-local deferral.
+**Model check — All three calls finish under fair service.** `Complete` assumes
+that atomic operations make progress, callbacks return and holders eventually
+release. A [queued request can finish before its publisher returns](../formal/tla/impl/AtomicTaskQueuePaused.cfg)
+(`NoEarlyDelivery` fails).
 
 **Counterexample — Starvation (accepted).** With recurring arrivals, two writers can alternate
 while an older waiter stays at the bottom of the stack. [`Served` fails](../formal/tla/impl/LifoStarvation.cfg)
@@ -440,23 +406,17 @@ even though [`Transfers` holds](../formal/tla/impl/LifoTransfers.cfg). [exec.gat
 requires eventual admission. The [selection model](../formal/tla/impl/QueueSelection.tla) starts
 with one holder and one waiter and assumes fair releases and successful queue updates.
 
-**Retry progress.** Even one publisher can [retry forever](../formal/tla/impl/QueueRetry.cfg)
-if every weak compare-exchange fails spuriously. Fair attempts alone allow this.
-[`Complete` holds](../formal/tla/impl/QueueRetryProgress.cfg) when enabled non-retry steps
-also get fair service. This is a [model assumption](../formal/tla/impl/QueueRetry.tla).
-
 ### Other results
 
-- [`NoEarlyPop`](../formal/tla/impl/TaskQueueEarlyPop.cfg) witnesses dispatch before the publisher increments.
-  Deliberately [losing a node](../formal/tla/impl/TaskQueueLost.cfg) breaks `Conservation`. [Retaining a
-  popped node](../formal/tla/impl/TaskQueueDuplicate.cfg) breaks `UniquePop`.
-- [Suspending a publisher indefinitely](../formal/tla/impl/TaskQueuePause.cfg) or [disabling dispatch](../formal/tla/impl/TaskQueueStall.cfg)
-  breaks `Complete`.
-- The [counter client](../formal/tla/impl/TaskQueueCounter.tla) [reports two](../formal/tla/impl/TaskQueueCounter.cfg).
-  `DrainOrder` checks that each exit leaves no outstanding callback for that release.
-  Injecting early release breaks [`Contained`](../formal/tla/impl/TaskQueueCounterEarly.cfg) and can lose
-  an update ([`Correct`](../formal/tla/impl/TaskQueueCounterLost.cfg)). Suppressing the final exit callback
-  breaks [`Delivered`](../formal/tla/impl/TaskQueueCounterDrop.cfg) and [`Reported`](../formal/tla/impl/TaskQueueCounterMissing.cfg).
+- `Explainable` also holds for [one ordinary call](../formal/tla/impl/AtomicTaskQueueHistorySingle.cfg)
+  and [one racing a try](../formal/tla/impl/AtomicTaskQueueHistoryTry.cfg).
+- The [counter](../formal/tla/impl/AtomicTaskQueueCounter.tla) reports two after
+  two exclusive increments. [`Contained`, `DrainOrder`, `Correct` and `Reported` hold](../formal/tla/impl/AtomicTaskQueueCounter.cfg).
+- Even one producer can [retry forever](../formal/tla/impl/QueueRetry.cfg) if every
+  weak compare-exchange fails spuriously. [`Complete` holds](../formal/tla/impl/QueueRetryProgress.cfg)
+  when enabled non-retry steps get fair service.
+- The [C++ tests](../tests/beman/gates/task_queue.test.cpp) exercise concurrent
+  acquisition of an idle gate and reuse of waiter storage under contention.
 
 ## `shared_serial_gate` implementation
 

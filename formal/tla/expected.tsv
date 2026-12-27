@@ -135,3 +135,15 @@ QueueRetry	QueueRetry	temporal:Complete	fast
 QueueRetryProgress	QueueRetry	ok	fast
 SynchronizedValue	SynchronizedValue	ok	fast
 SynchronizedValueWait	SynchronizedValue	invariant:NoContention	fast
+AtomicTaskQueueHistorySingle	AtomicTaskQueueHistory	ok	fast
+AtomicTaskQueueHistoryTry	AtomicTaskQueueHistory	ok	fast
+AtomicTaskQueueHistoryPair	AtomicTaskQueueHistory	ok	fast
+AtomicTaskQueueHistoryMixed	AtomicTaskQueueHistory	ok	fast
+AtomicTaskQueue	AtomicTaskQueue	ok	fast
+AtomicTaskQueueMixed	AtomicTaskQueue	ok	fast
+AtomicTaskQueueTries	AtomicTaskQueue	ok	fast
+AtomicTaskQueuePaused	AtomicTaskQueue	invariant:NoEarlyDelivery	fast
+AtomicTaskQueueCounter	AtomicTaskQueueCounter	ok	fast
+AtomicTaskQueueHandoffTry	AtomicTaskQueue	action:NoTryDuringHandoff	fast
+AtomicTaskQueueReuse	AtomicTaskQueueReuse	ok	fast
+AtomicTaskQueueABA	AtomicTaskQueueReuse	action:NoRecycledPush	fast
