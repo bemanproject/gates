@@ -346,4 +346,51 @@ theorem startReturns (c : Calls Id) (join : State Id → Prop) (i : Id)
     | acquire => exact ⟨rfl, rfl, .inr rfl⟩
     | other _ quiet => contradiction
 
+private theorem seenNext (n : Nat) (e : Event Id) :
+    Seen h e (n+1) ↔ Seen h e n ∨ h n = e := by
+  constructor
+  · rintro ⟨k, lt, eq⟩
+    by_cases same : k = n
+    · exact .inr (same ▸ eq)
+    · exact .inl ⟨k, by omega, eq⟩
+  · rintro (prev | eq)
+    · exact seenMono prev (by omega)
+    · exact ⟨n, by omega, eq⟩
+
+private theorem releasedNext (n : Nat) (i : Id) :
+    Released h i (n+1) ↔ Released h i n ∨ ∃ p, h n = .release i p := by
+  simp only [Released, seenNext, exists_or]
+
+/-- Agreement between reservation state and the observed history. -/
+structure Matches (h : History Id) (n : Nat) (s : State Id) : Prop where
+  held : ∀ i, s.held i ↔ Holding h i n
+  waiting : ∀ i, s.waiting i ↔ Waiting h i n
+  admitted : ∀ i, Admitted h i n → Success h i n
+  released : ∀ i, Released h i n → Admitted h i n
+
+/-- A reservation step preserves agreement for either gate policy. -/
+theorem advance {c : Calls Id} {join : State Id → Prop} {n : Nat} {s t : State Id} {e : Event Id}
+    (prev : Matches h n s) (v : Valid c s)
+    (fresh : ∀ i, e = .acquire i true → ¬ Success h i n) (eq : h n = e)
+    (act : Step c join s e t) :
+    Matches h (n+1) t := by
+  have move (i : Id) := prev.held i
+  have wait (i : Id) := prev.waiting i
+  have past := prev.admitted
+  have earlier := prev.released
+  unfold Holding Waiting Admitted Success at *
+  cases act with
+  | other e quiet =>
+    have acq : ∀ i, h n ≠ .acquire i true := by cases e <;> simp_all
+    have adm : ∀ i, h n ≠ .admit i := by cases e <;> simp_all
+    have rel : ∀ i p, h n ≠ .release i p := by cases e <;> simp_all
+    constructor <;> simp [Holding, Waiting, Admitted, Success, releasedNext, seenNext, acq, adm, rel]
+      <;> assumption
+  | admit i owed =>
+    have pending := (wait i).mp (v.subset i owed)
+    constructor <;> simp [grant, Holding, Waiting, Admitted, Success, releasedNext, seenNext, eq] <;> grind
+  | _ =>
+    constructor <;> simp [leave, enqueue, Holding, Waiting, Admitted, Success, releasedNext,
+      seenNext, eq] <;> grind
+
 end Gates.GateTransitions

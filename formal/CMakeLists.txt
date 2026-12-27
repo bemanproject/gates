@@ -31,16 +31,27 @@ foreach(
     module
     IN
     ITEMS
+        AtomicTaskQueue
         Composition
         Correctness
         Deadlock
         Dependencies
         GateClient
         GateProtocol
+        GateRefinement
         GateTransitions
         Progress
+        QueueDrain
+        RwTaskQueue
         SerialGate
+        SerializedAccess
         SharedSerialGate
+        SynchronizedValue
+        TaskQueue
+        TaskQueueCompletion
+        TaskQueueHistory
+        TaskQueueProgress
+        TaskQueueRetry
 )
     configure_file(
         "lean/Gates/${module}.lean"

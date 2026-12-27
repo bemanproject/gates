@@ -107,13 +107,13 @@ theorem eventuallyTwo (run : Run c join h b) (fair : Service h b)
     (exclusive : ¬ c.reader a ∧ ¬ c.reader d) (job : Counter h a d)
     {n : Nat} (one : Success h a n) (two : Success h d n)
     (submit : ∀ m, Seen h (.exit a) m → Seen h (.exit d) m →
-      ∃ k ≥ m, ∃ ok, h k = .acquire last ok)
+      ∃ k ok, h k = .acquire last ok ∧ Seen h (.exit a) k ∧ Seen h (.exit d) k)
     (ordinary : ¬ c.speculative last) (reports : Nat → Nat → Prop)
     (report : ∀ m, Seen h (.exit last) m → ∃ k answer, Observes job k answer ∧ reports m answer) :
     ∃ m, reports m 2 := by
   obtain ⟨i, _, _, _, x⟩ := completes run fair delivery closed one
   obtain ⟨j, _, _, _, y⟩ := completes run fair delivery closed two
-  obtain ⟨k, _, ok, eq⟩ := submit (max i j) (seenMono x (Nat.le_max_left i j))
+  obtain ⟨k, ok, eq, _, _⟩ := submit (max i j) (seenMono x (Nat.le_max_left i j))
     (seenMono y (Nat.le_max_right i j))
   have act := run.step k
   rw [eq] at act

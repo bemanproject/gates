@@ -361,11 +361,32 @@ can lose an update.
 
 ### Admission and handoff
 
+**Theorem — A try cannot bypass a handoff.** A try succeeds exactly when every
+earlier successful acquisition has released. The selected waiter already holds
+the reservation before its enter callback begins.
+[Lean — `markerIff` and `tryDecision`](../formal/lean/Gates/AtomicTaskQueue.lean),
+[`handoffReserved`](../formal/lean/Gates/TaskQueue.lean).
+
+**Theorem — Queue decisions follow the serial gate rules.** For every finite
+sequence of atomic decisions, the holder and waiters account for each successful,
+unreleased request exactly once. This assumes fresh request identities and release
+by the holder.
+[Lean — `refines`](../formal/lean/Gates/AtomicTaskQueue.lean),
+[`distinct` and `outstanding`](../formal/lean/Gates/TaskQueue.lean).
+
 **Model check — A try cannot bypass a reserved waiter.** When a holder
 releases with waiters, the [queue model](../formal/tla/impl/AtomicTaskQueue.tla)
 reserves one of them immediately. A try that [races the waiter's enter callback](../formal/tla/impl/AtomicTaskQueueHandoffTry.cfg)
 reports `busy_error`, even if the waiting list is now empty.
 [`TrySnapshot` and `TryDecision` hold](../formal/tla/impl/AtomicTaskQueueMixed.cfg).
+
+**Theorem — Handoff preserves callback order.** The previous holder's exit
+callback can begin only after the selected enter callback returns, even
+when the drain defers work. The queue and callback events together satisfy
+`SerialGate.HistoryOf`. The [drain proof](#queue_drain-implementation)
+supplies exit ordering and uniqueness. This assumes fresh operations, correct
+callback sources and one-shot client and enter actions.
+[Lean — `projection`, `obligations` and `history`](../formal/lean/Gates/TaskQueueHistory.lean).
 
 **Model check — The observed callback order is consistent with the paper.**
 The [history checker](../formal/tla/impl/SerialHistory.tla) finds a permitted
@@ -374,7 +395,7 @@ ordering of acquisitions, admissions and releases for every prefix with
 [two ordinary calls and a try](../formal/tla/impl/AtomicTaskQueueHistoryMixed.cfg)
 (`Explainable`). It checks callback order without prescribing a callback thread.
 
-The model assumes sequential consistency and distinct, single-use nodes.
+The callback model assumes sequential consistency and distinct, single-use nodes.
 TLC checks [three ordinary calls](../formal/tla/impl/AtomicTaskQueue.cfg)
 and variants with [one try](../formal/tla/impl/AtomicTaskQueueMixed.cfg)
 or [two tries](../formal/tla/impl/AtomicTaskQueueTries.cfg).
@@ -383,17 +404,46 @@ and `CallbackOrder` hold.
 
 ### Address reuse
 
+**Theorem — Reusing an address preserves the waiting list.** A successful
+push links to the current head even after ABA. Only the holder can pop, so
+a matching release CAS still has the correct successor. The detached node
+is absent from the remaining chain.
+[Lean — `recycledPush`, `stablePop` and `detach`](../formal/lean/Gates/AtomicTaskQueue.lean).
+
 **Model check — ABA does not corrupt the waiting list.** A producer can
 observe the same head address twice, even though it now belongs to a different
 waiter. TLC [reaches this ABA scenario](../formal/tla/impl/AtomicTaskQueueABA.cfg)
 (`NoRecycledPush` fails). With four requests at three addresses, the waiting
 list remains intact ([`Chain` and `StablePop` hold](../formal/tla/impl/AtomicTaskQueueReuse.cfg)).
 
-The [model](../formal/tla/impl/AtomicTaskQueueReuse.tla) checks address reuse at the
-algorithm level. It does not establish the validity of stale pointer operations
-under the C++ memory model.
+Both Lean and the [TLA+ reuse model](../formal/tla/impl/AtomicTaskQueueReuse.tla)
+assume distinct live waiter addresses and allow stale pointers to be copied
+and compared by address. After reuse, a matching link must refer to the live
+node. Neither model verifies C++ memory ordering or object lifetimes.
 
 ### Progress
+
+**Theorem — The queue drains after successful arrivals stop.** A mismatched
+comparison implies an intervening queue update. With finite interference and
+fair, nonspurious retries, a pending operation commits. If each holder starts
+exit and gets such retries, the queue eventually stays empty and the pointer
+stays idle. Exit callbacks can still be pending.
+[Lean — `interference`, `retryProgress`, `drains` and `eventuallyIdle`](../formal/lean/Gates/TaskQueueProgress.lean).
+
+**Theorem — A scheduled enqueue reaches exit under fair service.** Once
+successful arrivals stop, only finitely many releases can interfere with an
+ordinary enqueue, even if it has yet to publish its node. This assumes scheduled
+retries, atomic progress, enter callbacks that run and return, clients that
+start exit and the dispatch guarantee below.
+[Lean — `commits`](../formal/lean/Gates/TaskQueueRetry.lean),
+[`finiteInterference`, `completes` and `enqueueCompletes`](../formal/lean/Gates/TaskQueueCompletion.lean).
+
+**Theorem — Every pending exit runs.** Once the queue empties and all enter
+callbacks return, the scheduler need only run some pending exit
+whenever any remain. With finitely many one-shot callbacks, each successful
+request gets exactly one exit callback. A failed try gets one error callback
+under fair error dispatch.
+[Lean — `delivery` and `terminal`](../formal/lean/Gates/TaskQueueCompletion.lean).
 
 **Model check — All three calls finish under fair service.** `Complete` assumes
 that atomic operations make progress, callbacks return and holders eventually
@@ -406,12 +456,30 @@ even though [`Transfers` holds](../formal/tla/impl/LifoTransfers.cfg). [exec.gat
 requires eventual admission. The [selection model](../formal/tla/impl/QueueSelection.tla) starts
 with one holder and one waiter and assumes fair releases and successful queue updates.
 
+### Application correctness
+
+**Theorem — The counter eventually reports two.** Both increments must
+stay inside their reservations. The observer starts after both exits and
+reads the synchronized result. Eventual output needs finite submissions,
+scheduled retries, client exits and fair dispatch. The value of any
+reported answer is independent of those progress assumptions.
+[Lean — `safety`, `correctAnswer` and `eventuallyTwo`][gate-refinement].
+
+**Model check — Two increments and a report give two.** With fair service,
+[`Contained`, `DrainOrder`, `Correct` and `Reported` hold](../formal/tla/impl/AtomicTaskQueueCounter.cfg).
+Releasing before writing breaks [`Contained`](../formal/tla/impl/AtomicTaskQueueCounterEarly.cfg)
+and can [lose an increment](../formal/tla/impl/AtomicTaskQueueCounterLost.cfg) (`Correct`).
+Dropping the final exit breaks [`Delivered`](../formal/tla/impl/AtomicTaskQueueCounterDrop.cfg)
+and [`Reported`](../formal/tla/impl/AtomicTaskQueueCounterMissing.cfg) even with an empty gate.
+
 ### Other results
 
+- [`service` and `output`](../formal/lean/Gates/TaskQueueCompletion.lean) transfer the
+  progress guarantee to a client that produces an answer after exit.
+- [`refreshed`](../formal/lean/Gates/TaskQueueRetry.lean) shows that a scheduled
+  retry loop cannot keep using an observation from before a fixed cutoff.
 - `Explainable` also holds for [one ordinary call](../formal/tla/impl/AtomicTaskQueueHistorySingle.cfg)
   and [one racing a try](../formal/tla/impl/AtomicTaskQueueHistoryTry.cfg).
-- The [counter](../formal/tla/impl/AtomicTaskQueueCounter.tla) reports two after
-  two exclusive increments. [`Contained`, `DrainOrder`, `Correct` and `Reported` hold](../formal/tla/impl/AtomicTaskQueueCounter.cfg).
 - Even one producer can [retry forever](../formal/tla/impl/QueueRetry.cfg) if every
   weak compare-exchange fails spuriously. [`Complete` holds](../formal/tla/impl/QueueRetryProgress.cfg)
   when enabled non-retry steps get fair service.
@@ -421,6 +489,19 @@ with one holder and one waiter and assumes fair releases and successful queue up
 ## `shared_serial_gate` implementation
 
 ### Reader batches and writer preference
+
+**Theorem — Writer preference satisfies the inferred shared gate rules.**
+A waiting writer closes admission to new readers, including tries. The last
+holder reserves one writer or, if none waits, all waiting readers. The entire
+batch counts as active before the first callback. The proof assumes atomic
+queue updates, fresh requests and the scope and drain contracts.
+[Lean — `refines`, `counted`, `projection` and `history`][rw-queue].
+
+**Theorem — Every successful request in a finite workload completes.**
+Each started exit must get a finite period of lock contention with fair
+service. Clients must start exit, and published callbacks must run and
+return. No fairness between readers and writers is needed.
+[Lean — `grant`][rw-queue], [`service`, `completes` and `exactlyOnce`][gate-refinement].
 
 **Model check — The shared queue model excludes writers for the entire reader batch.**
 The last holder reserves one waiting writer or, if none waits, all waiting readers.
@@ -445,6 +526,13 @@ is ruled out by [exec.gates.general] ¶10.
 
 ### Queue lock and deadlock
 
+**Theorem — Internal flag waits cannot deadlock the queue.** If a thread
+sleeps, an owner, notifier or contender can advance. The owner can clear
+the flag without invoking user code. The result extends to a deadlock-free
+client when the threads needed for wakeup do not block on receivers or
+schedulers. Their actual dependencies must be included in the client model.
+[Lean — `ownerCanRelease`, `outside`, `deadlockFree` and `combined`][lock].
+
 **Model check — The queue lock model stays deadlock-free with three callers.**
 A caller can [sleep on the internal flag](../formal/tla/impl/SynchronizedValueWait.cfg)
 (`NoContention` fails). The owner can always clear the flag before invoking
@@ -455,8 +543,21 @@ The [lock model](../formal/tla/impl/SynchronizedValue.tla) separates clear from 
 An awakened caller can acquire the flag and eventually wake another sleeper.
 `Complete` assumes one bounded update per caller, fair service and returning callbacks.
 
+### Application correctness
+
+**Theorem — A shared observer eventually reports two.** The increments
+are exclusive. The observer must see both writes and be submitted after
+both exits. The same finite service assumptions apply.
+[Lean — `prefixPath`, `correctAnswer` and `eventuallyTwo`][gate-refinement].
+
 ### Other results
 
+- [`fieldDecision`, `acquireCounts`, `admitCounts` and `releaseCounts`][rw-queue]
+  relate the count and flag tests to the queue. Counts must not overflow.
+- [`fieldDestruction`][rw-queue] shows the destructor detects every outstanding
+  reservation or waiter.
+- [`decreases`, `finishes` and `released`][lock] cover a finite set of lock
+  operations. Unbounded arrivals can still starve a caller.
 - Selecting [waiting readers first](../formal/tla/impl/RwTaskQueueReadersFirst.cfg) also passes
   `Reservations`, `Compatible`, `Policy` and `Complete` for four calls. This is an alternative policy.
 - The [counter](../formal/tla/impl/RwTaskQueueCounter.tla) uses two exclusive increments and a
@@ -466,6 +567,18 @@ An awakened caller can acquire the flag and eventually wake another sleeper.
   exit breaks [`Delivered`](../formal/tla/impl/RwTaskQueueCounterDrop.cfg) and [`Reported`](../formal/tla/impl/RwTaskQueueCounterMissing.cfg).
 
 ## `queue_drain` implementation
+
+**Theorem — Deferral preserves callback ownership and order.** Enter callbacks
+return before their corresponding exit. Deferred exits run in reverse order.
+Fresh nodes belong to one dispatching thread and are unlinked before invocation.
+After the last installation, fair traversal with returning callbacks delivers
+every remaining node.
+[Lean — `order`, `unique`, `dispatch`, `retained` and `completion`][drain].
+
+**Theorem — Synchronous handoffs can reuse one drain frame.** Deferral to
+the same queue with no pending sibling adds no frame. An inline exit masks
+that drain during reentry. This bounds drain depth for eligible chains only.
+[Lean — `routed`, `inlineReentry`, `reuse` and `depth`][drain].
 
 **Counterexample — A callback can deadlock its own thread (accepted).** A callback releases
 the gate, defers its successor to the current drain, then calls `sync_wait` on
@@ -497,6 +610,18 @@ Arbitrary recursion, pointer reuse and C++ object lifetimes remain outside these
 
 ## `serialized_access` implementation
 
+**Theorem — Protection lasts until the inner sender completes.** A failed
+try skips the function. Returning an inner sender keeps the reservation
+through its value, error or stopped completion. This uses the contracts
+of `within`, `then` and `let_value`.
+[Lean — `busySkips`, `exitAfterCompletion` and `covered`][access],
+[`access`][gate-refinement].
+
+**Theorem — Completed operations preserve the client's invariant.** All
+access must stay inside the protected interval. Readers only observe,
+and exclusive updates must restore the invariant on every completion path.
+[Lean — `noOverlap` and `invariant`][access].
+
 **Model check — The adaptor model prevents conflicting calls from overlapping
 on both gate types.** A failed try skips the function. Access lasts through
 the synchronous call or until the inner sender completes.
@@ -511,6 +636,11 @@ and three on the shared gate with
 and busy paths. `Done` assumes fair service and eventual inner completion.
 The model assumes the scope and sender contracts and excludes escaping references.
 
+[gate-refinement]: ../formal/lean/Gates/GateRefinement.lean
+[rw-queue]: ../formal/lean/Gates/RwTaskQueue.lean
+[lock]: ../formal/lean/Gates/SynchronizedValue.lean
+[drain]: ../formal/lean/Gates/QueueDrain.lean
+[access]: ../formal/lean/Gates/SerializedAccess.lean
 [serial-proof]: ../formal/lean/Gates/SerialGate.lean
 [shared-proof]: ../formal/lean/Gates/SharedSerialGate.lean
 [transition-proof]: ../formal/lean/Gates/GateTransitions.lean
