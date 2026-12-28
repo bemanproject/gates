@@ -4,14 +4,15 @@ find_package(GTest REQUIRED)
 include(GoogleTest)
 
 set(ALL_TESTS
-    serial_gate
-    shared_serial_gate
-    serialized_access
-    task_queue
-    rw_task_queue
+    capacity_gate
     capacity_queue
     intrusive_task_list
     profiling
+    rw_task_queue
+    serial_gate
+    serialized_access
+    shared_serial_gate
+    task_queue
 )
 message("Tests to be built: ${ALL_TESTS}")
 

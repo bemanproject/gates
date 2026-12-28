@@ -9,6 +9,7 @@ if(BEMAN_GATES_USE_MODULES)
                 FILES
                     config.hpp
                     busy_error.hpp
+                    capacity_gate.hpp
                     gates.hpp
                     serial_gate.hpp
                     serialized_access.hpp
@@ -31,6 +32,7 @@ else()
                 FILES
                     config.hpp
                     busy_error.hpp
+                    capacity_gate.hpp
                     gates.hpp
                     serial_gate.hpp
                     serialized_access.hpp
