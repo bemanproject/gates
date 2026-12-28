@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+name: Formal models
+
+on:
+  pull_request:
+    paths:
+      - "formal/**"
+      - ".github/workflows/ci_formal.yml"
+  push:
+    branches: [main]
+    paths:
+      - "formal/**"
+      - ".github/workflows/ci_formal.yml"
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: TLC configurations
+        type: choice
+        options: [fast, all]
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: formal-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lean:
+    name: Lean
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install elan
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.elan/toolchains
+          key: elan-${{ runner.os }}-${{ hashFiles('formal/lean/lean-toolchain') }}
+      - run: cmake -S formal -B build/formal
+      - run: cmake --build build/formal --target check-lean
+
+  tla:
+    name: TLA+
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/cache@v4
+        with:
+          path: build/formal/tla/.tools
+          key: tlc-${{ hashFiles('formal/cmake/TlaTools.cmake') }}
+      - name: Configure
+        env:
+          TIER: ${{ inputs.tier || (github.event_name == 'pull_request' && 'fast' || 'all') }}
+        run: cmake -S formal -B build/formal -DTLA_TIER="$TIER"
+      - run: cmake --build build/formal --target check-tla

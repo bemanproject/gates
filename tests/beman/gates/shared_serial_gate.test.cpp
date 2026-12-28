@@ -4,6 +4,7 @@
 #include <beman/execution/execution.hpp>
 
 #include "completion_call_depth.hpp"
+#include "gate_signatures.hpp"
 
 #include <gtest/gtest.h>
 
@@ -13,10 +14,13 @@
 #include <future>
 #include <semaphore>
 #include <thread>
+#include <type_traits>
 #include <utility>
 
 namespace ex = beman::execution;
 using namespace beman::gates;
+using beman::gates::tests::acquisition;
+using beman::gates::tests::check_signatures;
 using beman::gates::tests::completion_call_depth;
 using beman::gates::tests::measure_completion_call_depth;
 
@@ -29,9 +33,22 @@ TEST(SharedSerialGateTest, AcquisitionFunctionsReturnScopes) {
 
     // Act and Assert
     static_assert(ex::enter_scope_sender_in<acquire_t>);
+    check_signatures<acquire_t, acquisition::ordinary>();
     static_assert(ex::enter_scope_sender_in<try_acquire_t>);
+    check_signatures<try_acquire_t, acquisition::speculative>();
     static_assert(ex::enter_scope_sender_in<acquire_shared_t>);
+    check_signatures<acquire_shared_t, acquisition::ordinary>();
     static_assert(ex::enter_scope_sender_in<try_acquire_shared_t>);
+    check_signatures<try_acquire_shared_t, acquisition::speculative>();
+}
+
+TEST(SharedSerialGateTest, ConstructionDestructionAndAcquisitionAreNothrow) {
+    static_assert(std::is_nothrow_default_constructible_v<shared_serial_gate>);
+    static_assert(std::is_nothrow_destructible_v<shared_serial_gate>);
+    static_assert(noexcept(std::declval<shared_serial_gate&>().acquire()));
+    static_assert(noexcept(std::declval<shared_serial_gate&>().try_acquire()));
+    static_assert(noexcept(std::declval<shared_serial_gate&>().acquire_shared()));
+    static_assert(noexcept(std::declval<shared_serial_gate&>().try_acquire_shared()));
 }
 
 TEST(SharedSerialGateTest, IsNonCopyableAndNonMovable) {

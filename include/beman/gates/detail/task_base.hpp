@@ -10,7 +10,7 @@ namespace beman::gates::detail {
 /// Instead of having a virtual function, we store the pointer to the function that executes the task as a data member.
 /// This is to avoid an extra vtable pointer.
 ///
-/// This has a `next_` member to allow building intrusive linked lists of tasks.
+/// Each task belongs to at most one intrusive list at a time.
 struct task_base {
     /// Function that executes the task.
     void (*execute_)(task_base*) noexcept = nullptr;

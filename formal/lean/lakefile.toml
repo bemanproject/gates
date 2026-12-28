@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+name = "gates_formal"
+defaultTargets = ["Gates"]
+
+[[require]]
+name = "stdexec_formal"
+path = "../stdexec-lean"
+
+[[lean_lib]]
+name = "Gates"

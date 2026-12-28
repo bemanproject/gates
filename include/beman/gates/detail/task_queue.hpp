@@ -15,7 +15,6 @@ import beman.gates;
 import std;
 #else
     #include <atomic>
-    #include <cstddef>
     #include <exception>
 #endif
 
@@ -30,7 +29,7 @@ struct task_queue {
 
     task_queue() = default;
     ~task_queue() {
-        if (count_.load(::std::memory_order_acquire) > 0) {
+        if (head_.load(std::memory_order_acquire) != &idle_) {
             std::terminate();
         }
     }
@@ -43,15 +42,24 @@ struct task_queue {
     /// - Requires: `t` is not in the queue already.
     /// - Requires: `t` remains alive until its execution callback is invoked.
     /// - Requires: `release()` is called exactly once after the task completes.
-    /// - Note: The queue uses `t->next_` to link pending tasks. The caller must leave that link alone while the task
-    ///   is pending.
-    void enqueue(task_base* t) {
-        t->next_ = head_.load(std::memory_order_relaxed);
-        while (!head_.compare_exchange_weak(t->next_, t, std::memory_order_release, std::memory_order_relaxed)) {
-        }
-
-        if (count_.fetch_add(1, std::memory_order_acq_rel) == 0) {
-            start_next_task();
+    /// - Note: The queue owns the intrusive link until dispatch.
+    void enqueue(task_base* t) noexcept {
+        auto* observed = head_.load(std::memory_order_relaxed);
+        for (;;) {
+            // A producer can pause until the observed node has been deallocated.
+            // We require address-based copying and comparison of stale pointers.
+            // Never dereference observed here. If its address is reused, a successful
+            // push must link to the current node at that address.
+            const bool start_inline = observed == &idle_;
+            t->next_                = start_inline ? nullptr : observed;
+            auto* desired           = start_inline ? nullptr : t;
+            if (head_.compare_exchange_weak(observed, desired, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+                // A queued task may already have run and destroyed itself.
+                if (start_inline) {
+                    t->execute_(t);
+                }
+                return;
+            }
         }
     }
 
@@ -62,9 +70,9 @@ struct task_queue {
     /// - Requires: `t` is not in the queue already.
     /// - Requires: if `t` is started, `t` remains alive until its execution callback is invoked.
     /// - Requires: if `t` is started, `release()` is called exactly once after the task completes.
-    bool try_enqueue(task_base* t) {
-        size_t expected = 0;
-        if (!count_.compare_exchange_strong(expected, 1, std::memory_order_acq_rel)) {
+    bool try_enqueue(task_base* t) noexcept {
+        auto* expected = &idle_;
+        if (!head_.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel, std::memory_order_relaxed)) {
             return false;
         }
         t->execute_(t);
@@ -76,49 +84,28 @@ struct task_queue {
     ///
     /// - Requires: the task occupying the slot has completed.
     [[nodiscard]] task_base* release() noexcept {
-        if (count_.fetch_sub(1, ::std::memory_order_acq_rel) > 1) {
-            return pop_next_task();
-        }
-        return nullptr;
-    }
-
-  private:
-    /// Pops the next task from the queue; returns `nullptr` if the queue is empty.
-    task_base* pop() noexcept {
-        auto* old = head_.load(std::memory_order_acquire);
-        while (old != nullptr) {
-            auto* next = old->next_;
-            if (head_.compare_exchange_weak(old, next, std::memory_order_acquire, std::memory_order_acquire)) {
-                old->next_ = nullptr;
-                return old;
+        // Only the reservation holder can pop. Concurrent pushes can cover a waiter,
+        // but cannot remove it or change its link. Acquire before reading each new head.
+        auto* waiter = head_.load(std::memory_order_acquire);
+        for (;;) {
+            auto* desired = waiter ? waiter->next_ : &idle_;
+            if (head_.compare_exchange_weak(waiter, desired, std::memory_order_acq_rel, std::memory_order_acquire)) {
+                if (waiter) {
+                    waiter->next_ = nullptr;
+                }
+                return waiter;
             }
         }
-        return nullptr;
-    }
-
-    /// Starts executing the next task in the queue.
-    void start_next_task() {
-        auto* next = pop_next_task();
-        next->execute_(next);
-    }
-
-    /// Removes the next task when the scheduling counter guarantees one is available.
-    task_base* pop_next_task() noexcept {
-        task_base* next;
-        while ((next = pop()) == nullptr) {
-            // Should never happen.
-            // `count_` says a task exists, but we increment `count_` after we enqueue the task.
-        }
-        return next;
     }
 
   private:
-    /// Scheduling counter for outstanding tasks; includes the task currently executing.
-    /// This is incremented after publishing a task to `head_`, so it can be transiently
-    /// lower than the number of visible queued/running tasks.
-    std::atomic<size_t> count_{0};
-    /// The head of the queue of tasks that are waiting to be executed.
-    std::atomic<task_base*> head_{nullptr};
+    /// Only the marker's address is used. Null means reserved with no waiters.
+    /// Any other pointer identifies the newest waiter, never the running task.
+    inline static task_base idle_{};
+
+    /// Each successful CAS publishes prior writes and acquires the previous update.
+    /// In particular, a new idle acquisition observes the preceding holder's release.
+    std::atomic<task_base*> head_{&idle_};
 };
 
 } // namespace beman::gates::detail

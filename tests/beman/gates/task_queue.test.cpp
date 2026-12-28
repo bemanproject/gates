@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <semaphore>
 #include <thread>
 #include <vector>
@@ -616,4 +617,140 @@ TEST(TaskQueueTest, ReleaseDetachesReturnedWaiter) {
     next->execute_(next);
     run_next_task(sut);
     run_next_task(sut);
+}
+
+/// Check that the producer reserving an idle queue runs its own task before either producer releases.
+TEST(TaskQueueTest, RacingIdleAcquisitionsStartOnlyTheirOwnTaskInline) {
+
+    // Arrange
+    constexpr int rounds = 1000;
+    task_queue    sut;
+    // TSan can miss synchronization inside an uninstrumented libc++ std::barrier.
+    std::atomic<int> first_phase{0}, second_phase{0};
+    auto             rendezvous = [](std::atomic<int>& mine, const std::atomic<int>& other, int phase) {
+        mine.store(phase, std::memory_order_release);
+        while (other.load(std::memory_order_acquire) < phase)
+            std::this_thread::yield();
+    };
+    std::thread::id first_caller, second_caller;
+    test_task       first{[&](test_task*) noexcept { first_caller = std::this_thread::get_id(); }};
+    test_task       second{[&](test_task*) noexcept { second_caller = std::this_thread::get_id(); }};
+    std::thread     producer{[&] {
+        for (int i = 0; i != rounds; ++i) {
+            rendezvous(second_phase, first_phase, 2 * i + 1);
+            sut.enqueue(&second);
+            rendezvous(second_phase, first_phase, 2 * i + 2);
+        }
+    }};
+
+    for (int i = 0; i != rounds; ++i) {
+        first_caller = second_caller = {};
+
+        // Act
+        rendezvous(first_phase, second_phase, 2 * i + 1);
+        sut.enqueue(&first);
+        rendezvous(first_phase, second_phase, 2 * i + 2);
+        const auto first_inline  = first_caller;
+        const auto second_inline = second_caller;
+        run_next_task(sut);
+        auto* remaining = sut.release();
+
+        // Assert
+        if (first_inline == std::thread::id{}) {
+            EXPECT_EQ(second_inline, producer.get_id());
+        } else {
+            EXPECT_EQ(first_inline, std::this_thread::get_id());
+            EXPECT_EQ(second_inline, std::thread::id{});
+        }
+        EXPECT_NE(first_caller, std::thread::id{});
+        EXPECT_NE(second_caller, std::thread::id{});
+        EXPECT_EQ(remaining, nullptr);
+    }
+    producer.join();
+}
+
+/// Check that a new task at a recycled address keeps the waiter linked behind it.
+TEST(TaskQueueTest, ReusingAWaiterAddressPreservesItsNewLink) {
+
+    // Arrange
+    task_queue               sut;
+    test_task                holder{[](test_task*) noexcept {}};
+    test_task                other{[](test_task*) noexcept {}};
+    test_task                contender{[](test_task*) noexcept {}};
+    std::optional<test_task> storage;
+    int                      calls = 0;
+    sut.enqueue(&holder);
+    sut.enqueue(&storage.emplace([&](test_task*) noexcept { ++calls; }));
+    run_next_task(sut);
+    storage.reset();
+
+    // Act
+    sut.enqueue(&other);
+    sut.enqueue(&storage.emplace([&](test_task*) noexcept { calls += 10; }));
+    auto* next = sut.release();
+
+    // Assert
+    ASSERT_EQ(next, &*storage);
+    EXPECT_EQ(next->next_, nullptr);
+
+    // Act
+    next->execute_(next);
+    storage.reset();
+    auto*      successor         = sut.release();
+    const bool contender_started = sut.try_enqueue(&contender);
+
+    // Assert
+    ASSERT_EQ(successor, &other);
+    EXPECT_FALSE(contender_started);
+    successor->execute_(successor);
+    EXPECT_EQ(sut.release(), nullptr);
+    EXPECT_EQ(calls, 11);
+}
+
+/// Check that concurrent producers can recycle their nodes without losing protected increments.
+TEST(TaskQueueTest, ConcurrentProducersRecycleNodesWhileHoldingAccess) {
+
+    // Arrange
+    struct node : task_base {
+        explicit node(std::atomic<bool>& ready) : task_base{&execute}, admitted(ready) {}
+        std::atomic<bool>& admitted;
+
+        static void execute(task_base* self) noexcept {
+            static_cast<node*>(self)->admitted.store(true, std::memory_order_release);
+        }
+    };
+
+    constexpr int                      producers  = 4;
+    constexpr int                      iterations = 1000;
+    task_queue                         sut;
+    int                                protected_count = 0;
+    std::array<std::thread, producers> workers;
+    std::counting_semaphore<producers> start{0};
+
+    // Act
+    for (auto& worker : workers) {
+        worker = std::thread([&] {
+            std::optional<node> storage;
+            std::atomic<bool>   admitted{false};
+            start.acquire();
+            for (int i = 0; i != iterations; ++i) {
+                admitted.store(false, std::memory_order_relaxed);
+                sut.enqueue(&storage.emplace(admitted));
+                while (!admitted.load(std::memory_order_acquire)) {
+                    std::this_thread::yield();
+                }
+                storage.reset();
+                // Only the queue and callback handoff synchronize this payload.
+                ++protected_count;
+                run_next_task(sut);
+            }
+        });
+    }
+    start.release(producers);
+    for (auto& worker : workers) {
+        worker.join();
+    }
+
+    // Assert
+    EXPECT_EQ(protected_count, producers * iterations);
 }
