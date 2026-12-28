@@ -8,13 +8,16 @@ if(BEMAN_GATES_USE_MODULES)
             FILE_SET HEADERS
                 FILES
                     config.hpp
-                    gates.hpp
                     busy_error.hpp
+                    capacity_gate.hpp
+                    gates.hpp
                     serial_gate.hpp
-                    shared_serial_gate.hpp
                     serialized_access.hpp
-                    detail/profiling.hpp
+                    shared_serial_gate.hpp
+                    detail/capacity_queue.hpp
                     detail/generic_sender.hpp
+                    detail/intrusive_task_list.hpp
+                    detail/profiling.hpp
                     detail/rw_task_queue.hpp
                     detail/scope_over_queue.hpp
                     detail/task_base.hpp
@@ -28,13 +31,16 @@ else()
             FILE_SET HEADERS
                 FILES
                     config.hpp
-                    gates.hpp
                     busy_error.hpp
+                    capacity_gate.hpp
+                    gates.hpp
                     serial_gate.hpp
-                    shared_serial_gate.hpp
                     serialized_access.hpp
-                    detail/profiling.hpp
+                    shared_serial_gate.hpp
+                    detail/capacity_queue.hpp
                     detail/generic_sender.hpp
+                    detail/intrusive_task_list.hpp
+                    detail/profiling.hpp
                     detail/rw_task_queue.hpp
                     detail/scope_over_queue.hpp
                     detail/task_base.hpp

@@ -12,6 +12,7 @@ import beman.gates;
 #else
 
     #include <beman/gates/busy_error.hpp>
+    #include <beman/gates/capacity_gate.hpp>
     #include <beman/gates/serial_gate.hpp>
     #include <beman/gates/shared_serial_gate.hpp>
     #include <beman/gates/serialized_access.hpp>
