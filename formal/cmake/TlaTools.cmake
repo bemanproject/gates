@@ -4,7 +4,7 @@ find_program(BASH_EXECUTABLE bash REQUIRED)
 find_program(JAVA_EXECUTABLE java REQUIRED)
 
 set(version v1.8.0)
-set(hash b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7)
+set(hash 660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8)
 if(DEFINED ENV{TLA2TOOLS_JAR})
     file(SHA256 "$ENV{TLA2TOOLS_JAR}" actual)
     if(NOT actual STREQUAL hash)
