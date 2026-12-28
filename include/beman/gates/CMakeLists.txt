@@ -15,6 +15,7 @@ if(BEMAN_GATES_USE_MODULES)
                     shared_serial_gate.hpp
                     detail/capacity_queue.hpp
                     detail/generic_sender.hpp
+                    detail/intrusive_task_list.hpp
                     detail/profiling.hpp
                     detail/rw_task_queue.hpp
                     detail/scope_over_queue.hpp
@@ -36,6 +37,7 @@ else()
                     shared_serial_gate.hpp
                     detail/capacity_queue.hpp
                     detail/generic_sender.hpp
+                    detail/intrusive_task_list.hpp
                     detail/profiling.hpp
                     detail/rw_task_queue.hpp
                     detail/scope_over_queue.hpp

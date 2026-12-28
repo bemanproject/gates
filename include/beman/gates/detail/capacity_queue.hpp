@@ -8,6 +8,7 @@
 #if BEMAN_GATES_USE_MODULES() && !defined(BEMAN_GATES_INCLUDED_FROM_INTERFACE_UNIT)
 import beman.gates;
 #else
+    #include <beman/gates/detail/intrusive_task_list.hpp>
     #include <beman/gates/detail/synchronized_value.hpp>
     #include <beman/gates/detail/task_base.hpp>
 #endif
@@ -61,7 +62,7 @@ struct capacity_queue {
                 admit(data);
                 admitted = true;
             } else {
-                add_pending(t, data);
+                data.pending_.push_front(t);
             }
         });
         if (admitted) {
@@ -100,9 +101,8 @@ struct capacity_queue {
     [[nodiscard]] task_base* release() noexcept {
         task_base* ready = nullptr;
         data_.apply([&](queue_data& data) noexcept {
-            if (data.pending_ != nullptr) {
-                ready = pop(data.pending_);
-            } else {
+            ready = data.pending_.pop_front();
+            if (ready == nullptr) {
                 --data.active_;
             }
         });
@@ -114,8 +114,8 @@ struct capacity_queue {
     struct queue_data {
         /// The number of reserved slots, including tasks awaiting callback invocation.
         std::size_t active_{0};
-        /// The head of the list of tasks awaiting a slot, or `nullptr` if empty.
-        task_base* pending_{nullptr};
+        /// The tasks awaiting a slot.
+        intrusive_task_list pending_;
     };
 
     /// The number of execution slots.
@@ -131,29 +131,6 @@ struct capacity_queue {
     ///
     /// - Requires: `can_admit(data)`.
     static void admit(queue_data& data) noexcept { ++data.active_; }
-
-    /// Queues `task` in `data` without reserving a slot.
-    ///
-    /// - Requires: `task` belongs to no intrusive list.
-    static void add_pending(task_base* task, queue_data& data) noexcept { push(data.pending_, task); }
-
-    /// Prepends `task` to the list headed by `head`.
-    ///
-    /// - Requires: `task` belongs to no intrusive list.
-    static void push(task_base*& head, task_base* task) noexcept {
-        task->next_ = head;
-        head        = task;
-    }
-
-    /// Removes and returns the first task, clearing its `next_` link.
-    ///
-    /// - Requires: `head != nullptr`.
-    static task_base* pop(task_base*& head) noexcept {
-        task_base* result = head;
-        head              = result->next_;
-        result->next_     = nullptr;
-        return result;
-    }
 };
 
 } // namespace beman::gates::detail

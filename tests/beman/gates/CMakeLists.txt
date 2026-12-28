@@ -10,6 +10,7 @@ set(ALL_TESTS
     task_queue
     rw_task_queue
     capacity_queue
+    intrusive_task_list
     profiling
 )
 message("Tests to be built: ${ALL_TESTS}")
